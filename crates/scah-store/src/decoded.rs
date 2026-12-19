@@ -69,9 +69,16 @@ impl PartialEq for DecodedCache {
 pub(crate) struct DecodedValues {
     /// The decoded values, one after another.
     pub(crate) text: TextTape,
-    /// Index in the attribute columns and range of `text` of each decoded
-    /// value, by index.
-    values: Vec<(usize, Range<usize>)>,
+    /// Each decoded value, by attribute index.
+    values: Vec<DecodedValue>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DecodedValue {
+    /// Index in the attribute columns.
+    attribute: usize,
+    /// Where `DecodedValues::text` holds the decoded value.
+    range: Range<usize>,
 }
 
 impl DecodedValues {
@@ -87,7 +94,10 @@ impl DecodedValues {
             if value_needs_decoding(raw) {
                 let start = decoded.text.len();
                 decoded.text.push_decoded_attribute(raw);
-                decoded.values.push((index, start..decoded.text.len()));
+                decoded.values.push(DecodedValue {
+                    attribute: index,
+                    range: start..decoded.text.len(),
+                });
             }
         }
         decoded
@@ -96,14 +106,16 @@ impl DecodedValues {
     /// The range of `text` that the attribute at `index`, whose value has
     /// `&`, CR, or NUL, decodes to.
     fn range(&self, index: usize) -> Range<usize> {
-        let found = self.values.binary_search_by_key(&index, |(at, _)| *at);
+        let found = self
+            .values
+            .binary_search_by_key(&index, |value| value.attribute);
         // Every saved value that needs it is decoded, so the search finds it.
         self.values[found.expect("decoded every value that needs it")]
-            .1
+            .range
             .clone()
     }
 
     fn heap_bytes(&self) -> usize {
-        self.text.capacity() + self.values.capacity() * std::mem::size_of::<(usize, Range<usize>)>()
+        self.text.capacity() + self.values.capacity() * std::mem::size_of::<DecodedValue>()
     }
 }

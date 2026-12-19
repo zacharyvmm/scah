@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::{ElementId, Section, Store, capacity_bytes};
 
 /// A query section as the store sees it: enough to resolve lookups.
@@ -10,7 +12,23 @@ pub(crate) struct StoreSection<'query> {
     /// sections: the result slot it fills in each parent group.
     pub(crate) slot: u32,
     /// This section's nested sections, as a range of `Store::children`.
-    pub(crate) children: (u32, u32),
+    pub(crate) children: Range<u32>,
+}
+
+impl StoreSection<'_> {
+    /// [`StoreSection::children`], to index `Store::children` with.
+    #[inline]
+    pub(crate) fn child_indexes(&self) -> Range<usize> {
+        self.children.start as usize..self.children.end as usize
+    }
+}
+
+/// A save of `row` under the parent group `group`: 0 for the document,
+/// `r + 1` for row `r`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Edge {
+    pub(crate) group: u32,
+    pub(crate) row: u32,
 }
 
 /// Each parent's results, built by
@@ -18,10 +36,9 @@ pub(crate) struct StoreSection<'query> {
 /// parse records.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ResultIndex {
-    /// `(parent group, row)` per save, in document order. Group 0 is the
-    /// document; group `r + 1` is row `r`. Not recorded when every section
-    /// is a root: then every row is a document result.
-    pub(crate) edges: Vec<(u32, u32)>,
+    /// Every save, in document order. Not recorded when every section is a
+    /// root: then every row is a document result.
+    pub(crate) edges: Vec<Edge>,
     /// Group `g` owns one result slot per section it can hold results of
     /// (the roots for the document, the row section's nested sections
     /// otherwise), starting at slot `slot_starts[g]`.
@@ -89,7 +106,7 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
                 selector: section.selector,
                 parent: section.parent,
                 slot,
-                children: (starts[index], starts[index + 1]),
+                children: starts[index]..starts[index + 1],
             });
         }
         self.sections = table.into();
@@ -101,8 +118,8 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
     /// Nested sections of the section that saved `row`.
     #[inline]
     pub(crate) fn child_sections(&self, row: ElementId) -> &[u32] {
-        let (start, end) = self.sections[self.columns.rows[row.index()].section as usize].children;
-        &self.children[start as usize..end as usize]
+        let section = &self.sections[self.columns.rows[row.index()].section as usize];
+        &self.children[section.child_indexes()]
     }
 
     /// Results of `slot`, which may be empty, or `None` when there is no
@@ -123,8 +140,8 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
         if self.record_edges {
             let mut next = self.roots.len() as u32;
             for row in &self.columns.rows {
-                let (start, end) = self.sections[row.section as usize].children;
-                next += end - start;
+                let nested = &self.sections[row.section as usize].children;
+                next += nested.end - nested.start;
                 self.index.slot_starts.push(next);
             }
         }
@@ -159,30 +176,30 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
             return;
         }
 
-        // Replace each edge's group by its slot, counting slot sizes.
-        let mut edges = std::mem::take(&mut self.index.edges);
+        let edges = std::mem::take(&mut self.index.edges);
+        let slot_of = |edge: &Edge| {
+            let section = self.columns.rows[edge.row as usize].section as usize;
+            self.index.slot_starts[edge.group as usize] + self.sections[section].slot
+        };
         let mut sorted = true;
         let mut previous = 0;
-        for edge in &mut edges {
-            let section = self.columns.rows[edge.1 as usize].section as usize;
-            let slot = self.index.slot_starts[edge.0 as usize] + self.sections[section].slot;
+        for edge in &edges {
+            let slot = slot_of(edge);
             sorted &= previous <= slot;
             previous = slot;
-            edge.0 = slot;
             self.index.slot_offsets[slot as usize + 1] += 1;
         }
         Self::prefix_sum(&mut self.index.slot_offsets);
         if sorted {
-            self.index
-                .results
-                .extend(edges.iter().map(|&(_, row)| ElementId(row)));
+            let rows = edges.iter().map(|edge| ElementId(edge.row));
+            self.index.results.extend(rows);
             return;
         }
         let mut next = self.index.slot_offsets.clone();
         self.index.results.resize(edges.len(), ElementId(0));
-        for (slot, row) in edges {
-            let slot = &mut next[slot as usize];
-            self.index.results[*slot as usize] = ElementId(row);
+        for edge in &edges {
+            let slot = &mut next[slot_of(edge) as usize];
+            self.index.results[*slot as usize] = ElementId(edge.row);
             *slot += 1;
         }
     }

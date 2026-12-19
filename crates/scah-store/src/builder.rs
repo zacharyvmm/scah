@@ -1,8 +1,9 @@
 use scah_html::XHtmlElement;
 use std::ops::Range;
 
-use crate::columns::{ColumnPlan, Columns, RowHead, Span};
-use crate::{CapacityOptions, ElementId, Section, Store, TextStore};
+use crate::columns::{Columns, RowHead, Span};
+use crate::index::Edge;
+use crate::{CapacityOptions, Content, ElementId, Section, Store, TextStore};
 
 /// The write side of a [`Store`], which scah's parser fills as it reads a
 /// document: it records the query sections and the document, saves a row
@@ -47,10 +48,9 @@ impl<'html, 'query: 'html> StoreBuilder<'html, 'query> {
         );
         let store = &mut self.store;
         store.set_section_tree(sections);
-        let mut plan = ColumnPlan::default();
-        for section in sections {
-            plan.add(section.content);
-        }
+        let plan = sections.iter().fold(Content::default(), |plan, section| {
+            plan.union(section.content)
+        });
         store.columns.plan = plan;
         // Give the optional columns the rows this parse reserved.
         store.columns.reserve_optional();
@@ -155,7 +155,7 @@ impl<'html, 'query: 'html> StoreBuilder<'html, 'query> {
         );
         if store.record_edges {
             let group = parent.map_or(0, |parent| parent.0 + 1);
-            store.index.edges.push((group, row.0));
+            store.index.edges.push(Edge { group, row: row.0 });
         }
     }
 

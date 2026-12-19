@@ -450,8 +450,8 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
     /// for that query's results. Answers even when the query matched
     /// nothing.
     pub fn query_nested_index(&self, query: usize, selector: &str) -> Option<usize> {
-        let (start, end) = self.sections[*self.roots.get(query)? as usize].children;
-        self.children[start as usize..end as usize]
+        let section = &self.sections[*self.roots.get(query)? as usize];
+        self.children[section.child_indexes()]
             .iter()
             .position(|&section| same_selector(self.sections[section as usize].selector, selector))
     }
