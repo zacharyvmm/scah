@@ -80,7 +80,7 @@ breaking change). Rust code that reads results needs the changes in
 - `StepPlan::first: bool` is replaced by `StepPlan::kind: SelectionKind`, so
   `plan.first` becomes `plan.kind == SelectionKind::First`. The unused
   `Program::transition`, `Program::has_children` (use `StepPlan::has_children`),
-  and `Program::step_count` are removed.
+  and `Program::step_count` are removed. ([#183])
 - `LazyQueryBuilder::to_query`, which panicked on an invalid selector, is
   removed. Call `try_to_query`, whose safety contract is now documented.
   ([#163])
@@ -435,5 +435,6 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#154]: https://github.com/zacharyvmm/scah/pull/154
 [#163]: https://github.com/zacharyvmm/scah/pull/163
 [#178]: https://github.com/zacharyvmm/scah/pull/178
+[#183]: https://github.com/zacharyvmm/scah/pull/183
 [#187]: https://github.com/zacharyvmm/scah/pull/187
 [#188]: https://github.com/zacharyvmm/scah/pull/188
