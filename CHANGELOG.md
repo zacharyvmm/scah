@@ -238,6 +238,7 @@ breaking change). Rust code that reads results needs the changes in
   as through the factory. The factory and `query!` applied the leading
   `:scope` rule twice, so `:scope :scope > b` matched the parent's `b`
   children; it now matches nothing, as in a browser and in the bindings.
+  ([#187])
 - Selector error positions are byte offsets into the whole selector. An error
   in a later alternative of a selector list, or inside a pseudo-class argument
   such as `:not(...)` or `:nth-child(... of S)`, counted from the start of that
@@ -423,3 +424,4 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#154]: https://github.com/zacharyvmm/scah/pull/154
 [#163]: https://github.com/zacharyvmm/scah/pull/163
 [#178]: https://github.com/zacharyvmm/scah/pull/178
+[#187]: https://github.com/zacharyvmm/scah/pull/187
