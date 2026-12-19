@@ -259,6 +259,12 @@ breaking change). Rust code that reads results needs the changes in
 - `query!` reported "too many segments" for a save expression with too few
   path segments, such as `all()`. Any path other than `Save::<constructor>()`
   now gets an error that names the expected form. ([#178])
+- Java reports the same messages on JNI as on the Foreign Function and Memory
+  API: a contained panic is `internal panic in scah: …` rather than
+  `scah panicked: …`. HTML of 4 GiB or more fails with
+  `HTML input must be shorter than 4 GiB`, as Rust's `ParseError` says, in
+  every binding, rather than `the HTML is 4 GiB or longer` when the C ABI or
+  JNI caught it before parsing.
 
 ### Migrating from 0.1
 
