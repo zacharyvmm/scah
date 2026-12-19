@@ -90,7 +90,7 @@ breaking change). Rust code that reads results needs the changes in
   were called on, as in Python, instead of a copy of it. After
   `const b = a.all('y'); a.first('z')`, `b === a` and both hold `y` and `z`.
   A `then` callback that returns something other than an array of
-  `QueryBuilder` now throws instead of reading the wrong object.
+  `QueryBuilder` now throws instead of reading the wrong object. ([#189])
 
 ### Added
 
@@ -447,3 +447,4 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#178]: https://github.com/zacharyvmm/scah/pull/178
 [#187]: https://github.com/zacharyvmm/scah/pull/187
 [#188]: https://github.com/zacharyvmm/scah/pull/188
+[#189]: https://github.com/zacharyvmm/scah/pull/189
