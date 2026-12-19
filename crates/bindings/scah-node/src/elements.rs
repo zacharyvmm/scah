@@ -5,6 +5,8 @@ use napi::bindgen_prelude::*;
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
 
+use std::sync::Arc;
+
 #[napi(object)]
 /// A matched element as a plain object.
 pub struct JsonElement<'a> {
@@ -21,7 +23,7 @@ pub struct JsonElement<'a> {
 /// save them.
 #[napi(js_name = "Element")]
 pub struct JsElement {
-    pub(super) store: std::sync::Arc<OwnedStore>,
+    pub(super) store: Arc<OwnedStore>,
     pub(super) id: ElementId,
 }
 
@@ -115,19 +117,13 @@ impl JsElement {
     /// when it matched nothing under this element. Throws if `query` is not
     /// one of the child queries of this element's query.
     pub fn get(&self, query: String) -> Result<Vec<JsElement>> {
-        match self.store.store().child_results(self.id, &query) {
-            None => Err(Error::new(
+        let Some(children) = self.store.store().child_results(self.id, &query) else {
+            return Err(Error::new(
                 Status::GenericFailure,
                 format!("`{query}` is not a child query of this Element's query"),
-            )),
-            Some(children) => Ok(children
-                .iter()
-                .map(|&id| JsElement {
-                    store: self.store.clone(),
-                    id,
-                })
-                .collect()),
-        }
+            ));
+        };
+        Ok(elements(&self.store, children))
     }
 }
 
@@ -135,4 +131,13 @@ impl JsElement {
     fn element(&self) -> Option<ElementRef<'_, '_, '_>> {
         self.store.store().element(self.id)
     }
+}
+
+pub(super) fn elements(store: &Arc<OwnedStore>, ids: &[ElementId]) -> Vec<JsElement> {
+    ids.iter()
+        .map(|&id| JsElement {
+            store: store.clone(),
+            id,
+        })
+        .collect()
 }

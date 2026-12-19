@@ -1,5 +1,6 @@
 use crate::arrow::{PyArrowTable, arrow_error};
-use pyo3::exceptions::{PyDeprecationWarning, PyValueError};
+use crate::warn_deprecated;
+use pyo3::exceptions::PyValueError;
 use pyo3::ffi::c_str;
 use pyo3::types::PyDict;
 use pyo3::{Bound, IntoPyObjectExt, prelude::*};
@@ -83,11 +84,9 @@ impl PyElement {
     #[getter]
     /// Deprecated: use `text`.
     pub fn text_content<'a>(&'a self, py: Python<'_>) -> PyResult<Option<&'a str>> {
-        PyErr::warn(
+        warn_deprecated(
             py,
-            &py.get_type::<PyDeprecationWarning>(),
             c_str!("Element.text_content is deprecated; use Element.text"),
-            1,
         )?;
         Ok(self.text())
     }
@@ -98,18 +97,12 @@ impl PyElement {
     /// Raises `ValueError` if `query` is not one of the child queries of
     /// this element's query.
     pub fn get(&self, query: String) -> PyResult<Vec<PyElement>> {
-        match self.store.store().child_results(self.id, &query) {
-            None => Err(PyValueError::new_err(format!(
+        let Some(children) = self.store.store().child_results(self.id, &query) else {
+            return Err(PyValueError::new_err(format!(
                 "`{query}` is not a child query of this Element's query"
-            ))),
-            Some(children) => Ok(children
-                .iter()
-                .map(|&id| PyElement {
-                    store: self.store.clone(),
-                    id,
-                })
-                .collect()),
-        }
+            )));
+        };
+        Ok(elements(&self.store, children))
     }
 
     pub fn keys(&self) -> Vec<&'static str> {
@@ -145,6 +138,15 @@ impl PyElement {
     }
 }
 
+fn elements(store: &Arc<OwnedStore>, ids: &[ElementId]) -> Vec<PyElement> {
+    ids.iter()
+        .map(|&id| PyElement {
+            store: store.clone(),
+            id,
+        })
+        .collect()
+}
+
 /// The results of `parse`.
 #[gen_stub_pyclass(module = "scah._scah")]
 #[pyclass(module = "scah", name = "Store")]
@@ -161,7 +163,7 @@ impl PyStore {
         self.store
             .store()
             .results(&query)
-            .map(|ids| self.elements(ids))
+            .map(|ids| elements(&self.store, ids))
     }
 
     /// Results of the query at `index` in the list given to `parse`: an
@@ -171,7 +173,7 @@ impl PyStore {
         self.store
             .store()
             .query_results(index)
-            .map(|ids| self.elements(ids))
+            .map(|ids| elements(&self.store, ids))
     }
 
     /// The number of saved elements.
@@ -206,16 +208,5 @@ impl PyStore {
         ArrowTable::build(self.store.clone(), selector, parent, &attributes)
             .map(PyArrowTable::new)
             .map_err(arrow_error)
-    }
-}
-
-impl PyStore {
-    fn elements(&self, ids: &[ElementId]) -> Vec<PyElement> {
-        ids.iter()
-            .map(|&id| PyElement {
-                store: self.store.clone(),
-                id,
-            })
-            .collect()
     }
 }

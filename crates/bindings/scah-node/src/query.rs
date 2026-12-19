@@ -1,5 +1,5 @@
+use ::scah::Save;
 use ::scah::lazy::{LazyQuery, LazyQueryBuilder};
-use ::scah::{QuerySectionId, Save};
 use ::scah_ffi::OwnedQuery;
 
 use napi::Result;
@@ -26,24 +26,19 @@ pub struct JsSave {
 }
 
 impl JsSave {
-    fn none() -> Self {
-        Self {
-            inner_html: Some(false),
-            text_content: Some(false),
-            attributes: Some(true),
-            raw_text: Some(false),
-            text: Some(false),
-        }
-    }
-
     fn to_save(self) -> Save {
+        let default = Save::none();
         Save {
-            inner_html: self.inner_html.unwrap_or(false),
-            attributes: self.attributes.unwrap_or(true),
-            raw_text: self.raw_text.unwrap_or(false),
-            text: self.text.or(self.text_content).unwrap_or(false),
+            inner_html: self.inner_html.unwrap_or(default.inner_html),
+            attributes: self.attributes.unwrap_or(default.attributes),
+            raw_text: self.raw_text.unwrap_or(default.raw_text),
+            text: self.text.or(self.text_content).unwrap_or(default.text),
         }
     }
+}
+
+fn save_or_none(save: Option<JsSave>) -> Save {
+    save.map_or(Save::none(), JsSave::to_save)
 }
 
 /// A query being built. Add child queries with `all`, `first`, or `then`,
@@ -59,8 +54,7 @@ impl JsQueryBuilder {
     /// Add a child query that keeps every match of `selector` inside each
     /// match of the last selector.
     pub fn all(&mut self, selector: String, save: Option<JsSave>) -> JsQueryBuilder {
-        self.builder
-            .all_mut(selector, save.unwrap_or_else(JsSave::none).to_save());
+        self.builder.all_mut(selector, save_or_none(save));
 
         JsQueryBuilder {
             builder: self.builder.clone(),
@@ -70,8 +64,7 @@ impl JsQueryBuilder {
     /// Add a child query that keeps the first match of `selector` inside each
     /// match of the last selector.
     pub fn first(&mut self, selector: String, save: Option<JsSave>) -> JsQueryBuilder {
-        self.builder
-            .first_mut(selector, save.unwrap_or_else(JsSave::none).to_save());
+        self.builder.first_mut(selector, save_or_none(save));
 
         JsQueryBuilder {
             builder: self.builder.clone(),
@@ -89,11 +82,7 @@ impl JsQueryBuilder {
         let factory = JsQueryFactory { _data: true };
         let builders = callback.call(factory)?;
         let children = builders.iter().map(|b| b.builder.clone());
-
-        let current_index = QuerySectionId(self.builder.len() - 1);
-        for child in children {
-            self.builder.append(current_index, child);
-        }
+        self.builder.then_mut(|_| children);
 
         Ok(JsQueryBuilder {
             builder: self.builder.clone(),
@@ -125,7 +114,7 @@ impl JsQueryFactory {
     /// A child query that keeps every match of `selector`.
     pub fn all(&self, selector: String, save: Option<JsSave>) -> JsQueryBuilder {
         JsQueryBuilder {
-            builder: LazyQuery::all(selector, save.unwrap_or_else(JsSave::none).to_save()),
+            builder: LazyQuery::all(selector, save_or_none(save)),
         }
     }
 
@@ -133,7 +122,7 @@ impl JsQueryFactory {
     /// A child query that keeps the first match of `selector`.
     pub fn first(&self, selector: String, save: Option<JsSave>) -> JsQueryBuilder {
         JsQueryBuilder {
-            builder: LazyQuery::first(selector, save.unwrap_or_else(JsSave::none).to_save()),
+            builder: LazyQuery::first(selector, save_or_none(save)),
         }
     }
 }
@@ -156,7 +145,7 @@ impl JsQueryStatic {
     /// Start a query that keeps every element matching `selector`.
     pub fn all(selector: String, save: Option<JsSave>) -> JsQueryBuilder {
         JsQueryBuilder {
-            builder: LazyQuery::all(selector, save.unwrap_or_else(JsSave::none).to_save()),
+            builder: LazyQuery::all(selector, save_or_none(save)),
         }
     }
 
@@ -164,7 +153,7 @@ impl JsQueryStatic {
     /// Start a query that keeps the first element matching `selector`.
     pub fn first(selector: String, save: Option<JsSave>) -> JsQueryBuilder {
         JsQueryBuilder {
-            builder: LazyQuery::first(selector, save.unwrap_or_else(JsSave::none).to_save()),
+            builder: LazyQuery::first(selector, save_or_none(save)),
         }
     }
 }
