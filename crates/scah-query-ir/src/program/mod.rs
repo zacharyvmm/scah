@@ -514,8 +514,7 @@ impl<'q> Program<'q> {
 
     /// Distinct `:nth-child(An+B of S)` filter lists, by identity.
     pub fn structural_filters(&self) -> Vec<&'q LocalSelectorList<'q>> {
-        let transitions: Vec<_> = self.steps.iter().map(|step| step.transition).collect();
-        structural_filters(&transitions)
+        structural_filters(self.steps.iter().map(|step| step.transition))
     }
 
     /// Names whose `:nth-of-type` ordinals must be counted, or `None` when a
@@ -578,7 +577,9 @@ const fn lowercase_packed(key: u64) -> u64 {
     key | (upper >> 2)
 }
 
-fn structural_filters<'q>(transitions: &[&'q Transition<'q>]) -> Vec<&'q LocalSelectorList<'q>> {
+fn structural_filters<'q>(
+    transitions: impl IntoIterator<Item = &'q Transition<'q>>,
+) -> Vec<&'q LocalSelectorList<'q>> {
     let mut filters: Vec<&'q LocalSelectorList<'q>> = Vec::new();
     for transition in transitions {
         visit_structural(transition.predicate(), &mut |structural| {

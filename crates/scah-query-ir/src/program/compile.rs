@@ -380,7 +380,7 @@ impl<'q> Tables<'q> {
         }
 
         let mut filter_interest = AttributeMask::default();
-        for filter in structural_filters(&self.transitions) {
+        for filter in structural_filters(self.transitions.iter().copied()) {
             for predicate in filter.as_slice() {
                 let metadata = PredicateMetadata::compile(predicate);
                 let interest = attribute_mask(&metadata, &mut strings, attributes_start);
