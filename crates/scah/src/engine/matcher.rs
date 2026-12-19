@@ -730,7 +730,7 @@ fn add_edge<'html, 'q: 'html>(
             selector: spec.source,
             element: element.name,
             element_id: row,
-            parent_id: parent.unwrap_or_default(),
+            parent_id: parent,
             save_inner_html: spec.save.inner_html,
             save_raw_text: spec.save.raw_text,
             save_text: spec.save.text,

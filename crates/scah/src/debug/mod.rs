@@ -138,7 +138,8 @@ pub enum TraceEvent<'html, 'query> {
         selector: &'query str,
         element: &'html str,
         element_id: ElementId,
-        parent_id: ElementId,
+        /// `None` for a result listed under the document.
+        parent_id: Option<ElementId>,
         save_inner_html: bool,
         save_raw_text: bool,
         save_text: bool,
@@ -253,7 +254,7 @@ impl<'html, 'query> TraceEvent<'html, 'query> {
                     JsonString(selector),
                     JsonString(element),
                     element_id.index(),
-                    parent_id.index()
+                    JsonId(*parent_id)
                 )
                 .unwrap();
             }
@@ -281,6 +282,18 @@ impl<'html, 'query> TraceEvent<'html, 'query> {
             }
         }
         output.push('}');
+    }
+}
+
+/// An element id, or `null` for none.
+struct JsonId(Option<ElementId>);
+
+impl std::fmt::Display for JsonId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(id) => write!(formatter, "{}", id.index()),
+            None => formatter.write_str("null"),
+        }
     }
 }
 
@@ -327,7 +340,7 @@ mod tests {
             selector: "main > a",
             element: "a",
             element_id: ElementId::from(1),
-            parent_id: ElementId::from(0),
+            parent_id: Some(ElementId::from(0)),
             save_inner_html: true,
             save_raw_text: true,
             save_text: true,
