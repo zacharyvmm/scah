@@ -17,3 +17,6 @@ crate-type = ["cdylib"]
 scah.workspace = true
 scah-ffi = { path = "../../scah-ffi" }
 jni = "0.22"
+
+[dev-dependencies]
+scah-c = { path = "../scah-c" }
