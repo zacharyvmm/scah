@@ -13,6 +13,7 @@ pub struct JsonElement<'a> {
     pub name: String,
     pub id: Option<String>,
     pub class: Option<String>,
+    #[napi(ts_type = "Record<string, string | null>")]
     pub attributes: Object<'a>,
     pub inner_html: Option<String>,
     pub raw_text: Option<String>,
@@ -73,9 +74,9 @@ impl JsElement {
         self.element().and_then(|e| e.attribute(&key))
     }
 
-    #[napi(getter)]
+    #[napi(getter, ts_return_type = "Record<string, string | null>")]
     /// The attributes other than `id` and `class`, with character references
-    /// decoded.
+    /// decoded. A valueless attribute such as `disabled` maps to `null`.
     pub fn attributes<'a>(&'a self, env: Env) -> Result<Object<'a>> {
         let mut object = Object::new(&env)?;
         let attributes = self.element().and_then(|e| e.attributes());

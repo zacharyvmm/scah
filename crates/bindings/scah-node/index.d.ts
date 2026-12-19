@@ -30,9 +30,9 @@ export declare class Element {
   getAttribute(key: string): string | null
   /**
    * The attributes other than `id` and `class`, with character references
-   * decoded.
+   * decoded. A valueless attribute such as `disabled` maps to `null`.
    */
-  get attributes(): object
+  get attributes(): Record<string, string | null>
   /** The markup inside the element. */
   get innerHtml(): string | null
   /** The source text of the element's descendants, with markup removed. */
@@ -124,7 +124,7 @@ export interface JsonElement {
   name: string
   id?: string
   class?: string
-  attributes: object
+  attributes: Record<string, string | null>
   innerHtml?: string
   rawText?: string
   text?: string

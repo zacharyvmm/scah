@@ -2,6 +2,7 @@
 # ruff: noqa: E501, F401, F403, F405
 
 import builtins
+import collections.abc
 import typing
 __all__ = [
     "ArrowTable",
@@ -90,10 +91,10 @@ class Element:
         The `id` attribute, with character references decoded.
         """
     @property
-    def attributes(self) -> dict:
+    def attributes(self) -> builtins.dict[builtins.str, typing.Optional[builtins.str]]:
         r"""
         The attributes other than `id` and `class`, with character references
-        decoded.
+        decoded. A valueless attribute such as `disabled` maps to `None`.
         """
     @property
     def inner_html(self) -> typing.Optional[builtins.str]:
@@ -167,7 +168,7 @@ class QueryBuilder:
         Add a child query that keeps the first match of `selector` inside each
         match of the last selector.
         """
-    def then(self, callback: typing.Any) -> QueryBuilder:
+    def then(self, callback: collections.abc.Callable[[QueryFactory], collections.abc.Sequence[QueryBuilder]]) -> QueryBuilder:
         r"""
         Add the child queries that `callback(factory)` returns. They match inside
         each match of the last selector; build them with `factory.all()` and
