@@ -1,8 +1,6 @@
 use super::SelectorParseError;
 use super::query::{Query, QuerySection, QuerySectionId, TransitionId};
-use super::transition::{
-    NESTED_NEXT_SIBLING, NESTED_SUBSEQUENT_SIBLING, SelectorScope, Transition,
-};
+use super::transition::{SelectorScope, Transition};
 
 /// Controls which pieces of content to capture for matched elements.
 ///
@@ -184,101 +182,6 @@ pub struct QueryBuilder<'query> {
 }
 
 impl<'query> QueryBuilder<'query> {
-    fn scope_root(&mut self) -> Result<(), SelectorParseError> {
-        let removed = self.alternatives[0]
-            .iter()
-            .map(|range| {
-                let predicate = self.states[range.start.index()].predicate();
-                let structural = predicate.structural.as_slice();
-                let pure_scope_anchor = structural.len() == 1
-                    && matches!(structural[0], crate::StructuralPredicate::Scope)
-                    && predicate.name.is_none()
-                    && predicate.id.is_none()
-                    && predicate.classes.as_slice().is_empty()
-                    && predicate.attributes.as_slice().is_empty()
-                    && predicate.logical.as_slice().is_empty();
-                let has_scope = structural
-                    .iter()
-                    .any(|predicate| matches!(predicate, crate::StructuralPredicate::Scope));
-                let is_root_anchor =
-                    self.states[range.start.index()].guard == crate::Combinator::Descendant;
-                if !has_scope || !is_root_anchor {
-                    return Ok(None);
-                }
-                if !pure_scope_anchor {
-                    return Err(SelectorParseError::new(
-                        "compound :scope anchors are not supported",
-                        0,
-                    ));
-                }
-                if range.end.index() - range.start.index() == 1 {
-                    return Err(SelectorParseError::new(
-                        "terminal :scope selectors are not supported",
-                        0,
-                    ));
-                }
-                // A top-level `:scope + p` appended under `.then()` would
-                // select siblings of the parent match, which a nested query
-                // never reaches.
-                match self.states[range.start.index() + 1].guard {
-                    crate::Combinator::NextSibling => {
-                        return Err(SelectorParseError::unsupported(NESTED_NEXT_SIBLING, 0));
-                    }
-                    crate::Combinator::SubsequentSibling => {
-                        return Err(SelectorParseError::unsupported(
-                            NESTED_SUBSEQUENT_SIBLING,
-                            0,
-                        ));
-                    }
-                    _ => {}
-                }
-                Ok(Some(range.start.index()))
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| self.locate_scope_error(error))?
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        if removed.is_empty() {
-            return Ok(());
-        }
-
-        let shift = |index: usize| removed.partition_point(|removed| *removed < index);
-        self.states = self
-            .states
-            .drain(..)
-            .enumerate()
-            .filter_map(|(index, state)| (!removed.contains(&index)).then_some(state))
-            .collect();
-        for ranges in &mut self.alternatives {
-            for range in ranges {
-                range.start = TransitionId(range.start.index() - shift(range.start.index()));
-                range.end = TransitionId(range.end.index() - shift(range.end.index()));
-            }
-        }
-        for section in &mut self.selection {
-            section.range.start =
-                TransitionId(section.range.start.index() - shift(section.range.start.index()));
-            section.range.end =
-                TransitionId(section.range.end.index() - shift(section.range.end.index()));
-        }
-        Ok(())
-    }
-
-    /// Positions an error from [`Self::scope_root`], whose checks run on
-    /// compiled transitions that no longer know where they came from in the
-    /// selector. Parsing the root selector as a nested selector applies the
-    /// same checks to the source text, so its error carries the position.
-    fn locate_scope_error(&self, error: SelectorParseError) -> SelectorParseError {
-        let Some(root) = self.selection.first() else {
-            return error;
-        };
-        match Transition::compile_selector_list(root.source, SelectorScope::Nested) {
-            Err(located) if located.message() == error.message() => located,
-            _ => error,
-        }
-    }
-
     /// Append a child selector that matches **all** occurrences.
     ///
     /// The new selector is scoped to elements that already matched
@@ -356,14 +259,14 @@ impl<'query> QueryBuilder<'query> {
     ///
     /// # Errors
     ///
-    /// Returns [`SelectorParseError`] if `other` starts with a `:scope`
-    /// anchor scah cannot evaluate under a parent.
+    /// Returns [`SelectorParseError`] if a root selector of `other` is not one
+    /// scah can evaluate under a parent, such as a compound `:scope` anchor.
     pub fn append(
         &mut self,
         parent: QuerySectionId,
-        mut other: Self,
+        other: Self,
     ) -> Result<(), SelectorParseError> {
-        other.scope_root()?;
+        let mut other = other.into_nested()?;
 
         let state_offset = self.states.len();
         let shift = |id: TransitionId| TransitionId(id.index() + state_offset);
@@ -378,6 +281,43 @@ impl<'query> QueryBuilder<'query> {
         self.states.append(&mut other.states);
         self.alternatives.append(&mut other.alternatives);
         Ok(())
+    }
+
+    /// Recompiles the root sections with the nested selector rules, where
+    /// `:scope` is the parent match. A root built by [`Query::all`] or
+    /// [`Query::first`] was compiled for the whole document; one built by
+    /// [`QueryFactory`] compiles to the same transitions again. Child
+    /// sections were already compiled as nested.
+    fn into_nested(self) -> Result<Self, SelectorParseError> {
+        let mut nested = Self {
+            states: Vec::with_capacity(self.states.len()),
+            selection: Vec::with_capacity(self.selection.len()),
+            alternatives: Vec::with_capacity(self.alternatives.len()),
+        };
+        // Sections lay out their alternatives back to back, in section order.
+        let mut states = self.states.into_iter();
+        for (section, ranges) in self.selection.into_iter().zip(self.alternatives) {
+            let compiled_paths: Vec<Vec<_>> = ranges
+                .iter()
+                .map(|range| {
+                    let path_length = range.end.index() - range.start.index();
+                    states.by_ref().take(path_length).collect()
+                })
+                .collect();
+            let paths = match section.parent {
+                Some(_) => compiled_paths,
+                None => Transition::compile_selector_list(section.source, SelectorScope::Nested)?,
+            };
+            let id = nested.push_section(
+                section.source,
+                section.save,
+                section.kind,
+                section.parent,
+                paths,
+            );
+            nested.selection[id.index()].next_sibling = section.next_sibling;
+        }
+        Ok(nested)
     }
 
     /// Branch into multiple child queries using a closure.
@@ -525,6 +465,7 @@ impl<'query> QueryFactory {
 
 #[cfg(test)]
 mod tests {
+    use crate::query::compiler::transition::NESTED_NEXT_SIBLING;
     use crate::{ClassSelections, Combinator, Query, QuerySectionId, Save, SelectionKind};
 
     #[test]
@@ -688,7 +629,7 @@ mod tests {
             })
             .unwrap_err();
 
-        assert_eq!(error.message(), super::NESTED_NEXT_SIBLING);
+        assert_eq!(error.message(), NESTED_NEXT_SIBLING);
     }
 
     #[test]
@@ -756,7 +697,25 @@ mod tests {
 
         assert!(builder.is_err());
         let error = builder.unwrap_err();
-        assert_eq!(error.message(), super::NESTED_NEXT_SIBLING);
+        assert_eq!(error.message(), NESTED_NEXT_SIBLING);
+    }
+
+    #[test]
+    fn failed_append_leaves_the_builder_unchanged() {
+        let mut builder = Query::all("main", Save::none())
+            .unwrap()
+            .all("section", Save::none())
+            .unwrap();
+        let before = builder.clone().build();
+
+        let misplaced_scope = Query::all("a, > :scope.foo", Save::none()).unwrap();
+        let error = builder
+            .append(QuerySectionId(1), misplaced_scope)
+            .unwrap_err();
+
+        assert_eq!(error.message(), "compound :scope anchors are not supported");
+        assert_eq!(error.position(), 3);
+        assert_eq!(builder.build(), before);
     }
 
     const NESTING_ERROR: &str = "selector nesting exceeds the maximum depth";

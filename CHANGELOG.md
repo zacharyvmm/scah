@@ -230,6 +230,14 @@ breaking change). Rust code that reads results needs the changes in
   accepting selectors that can never match, and `query!` rejects them at
   compile time. A leading `+ p` or `~ p` in a nested query now explains that
   nested queries only match inside their parent match. ([#131])
+- A query built with `Query::all` or `Query::first` and added under `.then()`
+  or `QueryBuilder::append` follows the same `:scope` rules as one built with
+  the `.then()` factory, `query!`, or the bindings. `Query::all("> :scope.foo",
+  ...)` returned from `.then()` was accepted and matched nothing; it is now
+  rejected with "compound :scope anchors are not supported", at the same byte
+  as through the factory. The factory and `query!` applied the leading
+  `:scope` rule twice, so `:scope :scope > b` matched the parent's `b`
+  children; it now matches nothing, as in a browser and in the bindings.
 - Selector error positions are byte offsets into the whole selector. An error
   in a later alternative of a selector list, or inside a pseudo-class argument
   such as `:not(...)` or `:nth-child(... of S)`, counted from the start of that

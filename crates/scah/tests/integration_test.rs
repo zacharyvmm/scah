@@ -557,8 +557,9 @@ fn selector_list_errors_point_into_the_failing_alternative() {
 
 #[test]
 fn appended_scope_errors_count_from_the_start_of_the_selector() {
-    // A top-level query appended under `.then()` loses its `:scope` anchor,
-    // so its `:scope` errors are reported when it is appended.
+    // A top-level query appended under `.then()` is recompiled as a nested
+    // query, so its `:scope` errors are reported when it is appended, and
+    // match the errors of the same selector built by the factory.
     for (selector, message, position) in [
         (":scope", "terminal :scope selectors are not supported", 0),
         (
@@ -573,14 +574,89 @@ fn appended_scope_errors_count_from_the_start_of_the_selector() {
         ),
         ("h2, :scope ~ p", NESTED_SUBSEQUENT_SIBLING, 11),
         ("  :scope + p, h2", NESTED_NEXT_SIBLING, 9),
+        (
+            "> :scope.foo",
+            "compound :scope anchors are not supported",
+            0,
+        ),
+        (
+            "h2, > :scope.foo",
+            "compound :scope anchors are not supported",
+            4,
+        ),
+        (
+            "h2, > :scope.foo, :scope",
+            "compound :scope anchors are not supported",
+            4,
+        ),
     ] {
-        let error = Query::all("h1", Save::none())
+        let appended = Query::all("h1", Save::none())
             .unwrap()
             .then(|_| Ok([Query::all(selector, Save::none())?]))
             .unwrap_err();
-        assert_eq!(error.message(), message, "{selector:?}");
-        assert_eq!(error.position(), position, "{selector:?}");
+        let factory = Query::all("h1", Save::none())
+            .unwrap()
+            .then(|h1| Ok([h1.all(selector, Save::none())?]))
+            .unwrap_err();
+        for error in [appended, factory] {
+            assert_eq!(error.message(), message, "{selector:?}");
+            assert_eq!(error.position(), position, "{selector:?}");
+        }
     }
+}
+
+#[test]
+fn nested_queries_compile_the_same_through_every_builder() {
+    // The nested `:scope` rule runs once, so `:scope :scope > b` keeps its
+    // second `:scope`, which a descendant of the scope never matches.
+    for selector in [
+        "a",
+        ":scope > a",
+        "a, :scope b",
+        "> :scope > a",
+        ":scope :scope > b",
+    ] {
+        let factory = Query::all("h1", Save::none())
+            .unwrap()
+            .then(|h1| Ok([h1.all(selector, Save::none())?]))
+            .unwrap()
+            .build();
+        let appended = Query::all("h1", Save::none())
+            .unwrap()
+            .then(|_| Ok([Query::all(selector, Save::none())?]))
+            .unwrap()
+            .build();
+        let chained = Query::all("h1", Save::none())
+            .unwrap()
+            .all(selector, Save::none())
+            .unwrap()
+            .build();
+        let lazy = scah::lazy::LazyQuery::all("h1", Save::none()).all(selector, Save::none());
+        // SAFETY: `_tape` outlives every use of `lazy`.
+        let (_tape, lazy) = unsafe { lazy.try_to_query() }.unwrap();
+        assert_eq!(appended, factory, "{selector:?}");
+        assert_eq!(chained, factory, "{selector:?}");
+        assert_eq!(lazy, factory, "{selector:?}");
+    }
+
+    let query = Query::all("h1", Save::none())
+        .unwrap()
+        .then(|h1| Ok([h1.all(":scope :scope > b", Save::none())?]))
+        .unwrap()
+        .build();
+    let queries = [query];
+    let store = parse("<h1><b>x</b></h1>", &queries).unwrap();
+    let h1 = store.get("h1").unwrap().next().unwrap();
+    assert_eq!(h1.get(":scope :scope > b").unwrap().count(), 0);
+
+    let static_query = query! {
+        all("h1", Save::none()) => {
+            all(":scope :scope > b", Save::none())
+        }
+    };
+    let store = parse("<h1><b>x</b></h1>", std::slice::from_ref(&static_query)).unwrap();
+    let h1 = store.get("h1").unwrap().next().unwrap();
+    assert_eq!(h1.get(":scope :scope > b").unwrap().count(), 0);
 }
 
 #[test]

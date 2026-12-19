@@ -556,7 +556,7 @@ impl<'query> Transition<'query> {
             .any(|predicate| matches!(predicate, crate::StructuralPredicate::Scope));
         // Only an implicit leading anchor (`:scope > a`) stands for the scope
         // element itself. `> :scope > a` requires a scope *child*, so it keeps
-        // its transition, matching `QueryBuilder::scope_root`.
+        // its transition.
         let is_root_anchor = states[0].guard == Combinator::Descendant;
         if is_nested && has_scope && is_root_anchor {
             if !pure_scope_anchor {

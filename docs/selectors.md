@@ -127,6 +127,9 @@ parent:
   match inside their parent. This applies to every alternative of a selector
   list, so `:scope + p, h2` is rejected too. Later sibling combinators stay
   inside the parent and work, as in `:scope > h2 + p` or `h2 ~ p`.
+- A query built with `Query::all` or `Query::first` and returned from the
+  `.then()` callback follows the same rules: it is compiled again as a nested
+  query when it is added, so `> :scope.card` is rejected there too.
 - `first()` keeps the first match within each parent match.
 - An element matched under several parent matches is listed under each of
   them.
