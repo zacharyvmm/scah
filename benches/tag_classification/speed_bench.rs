@@ -23,8 +23,6 @@ use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use scah::bench_internals::{ScopeKind, TagFlags};
 use std::hint::black_box;
 
-// ── tag sets from the production code ──────────────────────────────
-
 fn void_tags() -> &'static [&'static str] {
     &[
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
@@ -66,8 +64,6 @@ fn scope_barrier_tags() -> &'static [&'static str] {
     &["applet", "marquee", "object", "table", "td", "th"]
 }
 
-// ── strategy implementations ───────────────────────────────────────
-
 /// Baseline: pure `eq_ignore_ascii_case` linear scan (original PR #24).
 #[inline(never)]
 fn baseline_scan(name: &str, candidates: &[&str]) -> bool {
@@ -96,8 +92,6 @@ fn build_len_buckets<'a>(candidates: &[&'a str]) -> Vec<Vec<&'a str>> {
     buckets
 }
 
-// ── realistic distributions ────────────────────────────────────────
-
 const LOWERCASE_HITS: &[&str] = &["div", "p", "a", "span", "li", "td", "input", "img"];
 const LOWERCASE_MISSES: &[&str] = &["article-card", "custom-element", "svg", "path", "section"];
 const MIXED_CASE_HITS: &[&str] = &["DIV", "Li", "TaBlE", "INPUT"];
@@ -117,15 +111,12 @@ fn all_tags() -> Vec<&'static str> {
         .collect()
 }
 
-// ── per-strategy bulk benchmarks ───────────────────────────────────
-
 fn bench_bulk_comparison(c: &mut Criterion) {
     let mut group = c.benchmark_group("tag_classification_bulk_10k");
 
     let tags: Vec<&str> = all_tags().into_iter().cycle().take(10_000).collect();
     group.throughput(Throughput::Elements(tags.len() as u64));
 
-    // --- void element check ---
     let void_candidates = void_tags();
     group.bench_function("void/baseline_scan", |b| {
         b.iter(|| {
@@ -150,7 +141,6 @@ fn bench_bulk_comparison(c: &mut Criterion) {
         })
     });
 
-    // --- closes_open_p check ---
     let cop_candidates = closes_open_p_tags();
     group.bench_function("closes_open_p/baseline_scan", |b| {
         b.iter(|| {
@@ -175,7 +165,6 @@ fn bench_bulk_comparison(c: &mut Criterion) {
         })
     });
 
-    // --- scope barrier check ---
     let sb_candidates = scope_barrier_tags();
     group.bench_function("scope_barrier/baseline_scan", |b| {
         b.iter(|| {

@@ -1,15 +1,14 @@
+#[path = "../../support/mod.rs"]
+#[allow(dead_code)]
+mod support;
+
 use gungraun::{library_benchmark, library_benchmark_group, main};
 use lxml::HtmlDocument as LxmlDocument;
 use std::hint::black_box;
+use support::COMPARISON_SAVE;
 
 const MAX_ELEMENT_LEN: usize = 1000;
-const QUERY: &str = black_box("a");
-const COMPARISON_SAVE: Save = Save {
-    inner_html: true,
-    raw_text: false,
-    text: true,
-    attributes: true,
-};
+const QUERY: &str = "a";
 
 fn setup_html() -> String {
     let mut html = String::new();
@@ -24,7 +23,7 @@ fn setup_html() -> String {
     html
 }
 
-use scah::{Query, Save, parse};
+use scah::{Query, parse};
 
 #[library_benchmark]
 #[bench::scah(setup_html())]

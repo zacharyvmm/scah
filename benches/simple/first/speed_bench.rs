@@ -1,47 +1,20 @@
+#[path = "../../support/mod.rs"]
+#[allow(dead_code)]
+mod support;
+
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use lexbor_css::HtmlDocument;
-use lol_html::errors::RewritingError;
 use lol_html::{HtmlRewriter, Settings, element};
 use lxml::HtmlDocument as LxmlDocument;
-use scah::{Program, Query, Save, parse, parse_compiled};
+use scah::{Program, Query, parse, parse_compiled};
 use scraper::{Html, Selector};
-use std::error::Error;
-use std::fmt;
 use std::hint::black_box;
+use support::{
+    COMPARISON_SAVE, SPEED_BENCH_SIZES, StopParsing, generate_article_list_html, stopped_parsing,
+};
 use tl::ParserOptions;
 
-#[derive(Debug)]
-struct StopParsing;
-
-impl fmt::Display for StopParsing {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Stop parsing")
-    }
-}
-
-impl Error for StopParsing {}
-
-const QUERY: &str = black_box("a");
-const COMPARISON_SAVE: Save = Save {
-    inner_html: true,
-    raw_text: false,
-    text: true,
-    attributes: true,
-};
-
-fn generate_html(count: usize) -> String {
-    let mut html = String::with_capacity(count * 100);
-    html.push_str("<html><body><div id='content'>");
-    for i in 0..count {
-        // Added some entities (&lt;) and bold tags (<b>) to make text extraction work harder
-        html.push_str(&format!(
-            r#"<div class="article"><a href="/post/{}"><b>Post</b> &lt;{}&gt;</a></div>"#,
-            i, i
-        ));
-    }
-    html.push_str("</div></body></html>");
-    html
-}
+const QUERY: &str = "a";
 
 fn consume_scah_result(store: &scah::Store<'_, '_>) {
     let element = store.get(QUERY).unwrap().next().unwrap();
@@ -53,8 +26,8 @@ fn consume_scah_result(store: &scah::Store<'_, '_>) {
 fn bench_comparison(c: &mut Criterion) {
     let mut group = c.benchmark_group("simple_first_selection_comparison");
 
-    for size in [100, 1_000, 10_000].iter() {
-        let content = generate_html(*size);
+    for size in SPEED_BENCH_SIZES {
+        let content = generate_article_list_html(size);
         group.throughput(Throughput::Bytes(content.len() as u64));
 
         group.bench_with_input(BenchmarkId::new("scah", size), &content, |b, html| {
@@ -116,7 +89,6 @@ fn bench_comparison(c: &mut Criterion) {
                 let nodes = doc.select(QUERY);
 
                 let node = nodes.first().unwrap();
-                // TODO: I need to add attributes and innerhtml for lexbor
                 black_box(node.text_content());
                 black_box(node.inner_html());
                 black_box(node.attributes());
@@ -144,19 +116,9 @@ fn bench_comparison(c: &mut Criterion) {
                     })),
                     |_: &[u8]| {},
                 );
-                let res = rewriter.write(html.as_bytes());
-                match res {
-                    Err(RewritingError::ContentHandlerError(e)) => {
-                        if e.downcast_ref::<StopParsing>().is_some() {
-                            return;
-                        }
-                        panic!("Unexpected error: {}", e);
-                    }
-                    Ok(_) => {
-                        // If we didn't find anything, we must call end() to finish
-                        rewriter.end().unwrap();
-                    }
-                    Err(e) => panic!("Unexpected rewriting error: {}", e),
+                let write_result = rewriter.write(html.as_bytes());
+                if !stopped_parsing(write_result) {
+                    rewriter.end().unwrap();
                 }
             })
         });

@@ -66,9 +66,6 @@ def product_query():
     )
 
 
-# ── Link workloads: each takes a parsed store ─────────────────────────────
-
-
 def handles_rows(store):
     return [
         (a.name, a.id, a.class_name, a.get_attribute("href"), a.inner_html, a.text)
@@ -123,9 +120,6 @@ LINK_WORKLOADS = {
 }
 
 
-# ── Nested workloads ──────────────────────────────────────────────────────
-
-
 def handles_nested_polars(store):
     titles, ratings = [], []
     for product in store.get("div.product"):
@@ -157,9 +151,6 @@ NESTED_WORKLOADS = {
     "handles_nested_polars": handles_nested_polars,
     "arrow_nested_polars": arrow_nested_polars,
 }
-
-
-# ── Timing ────────────────────────────────────────────────────────────────
 
 
 def measure(workload, samples):

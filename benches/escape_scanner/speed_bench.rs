@@ -9,8 +9,6 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use scah::Reader;
 use std::hint::black_box;
 
-// ── Benchmark case representation ─────────────────────────────────────
-
 struct ScanCase {
     name: String,
     data: Vec<u8>,
@@ -26,8 +24,6 @@ impl ScanCase {
         std::str::from_utf8(&self.data).expect("scan cases are ASCII")
     }
 }
-
-// ── Algorithm implementations ──────────────────────────────────────────
 
 /// Forward-parity: scans byte-by-byte, tracking escape-run parity.
 /// Retained as a benchmark-only comparison candidate.
@@ -74,8 +70,6 @@ fn bytes_scanned(case: &ScanCase) -> usize {
     }
 }
 
-// ── Correctness validation ─────────────────────────────────────────────
-
 fn validate_cases(cases: &[ScanCase]) {
     // Pre-validate throughput helper with explicit cases.
     let stop_at_five = ScanCase {
@@ -115,8 +109,6 @@ fn validate_cases(cases: &[ScanCase]) {
         );
     }
 }
-
-// ── Input generators ───────────────────────────────────────────────────
 
 fn ordinary_short() -> Vec<ScanCase> {
     vec![
@@ -309,8 +301,6 @@ fn realistic_attribute_values() -> Vec<ScanCase> {
         },
     ]
 }
-
-// ── Benchmarks ─────────────────────────────────────────────────────────
 
 fn bench_comparison(c: &mut Criterion) {
     // Collect all cases and validate before benchmarking.

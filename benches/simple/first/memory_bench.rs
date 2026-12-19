@@ -1,29 +1,14 @@
+#[path = "../../support/mod.rs"]
+#[allow(dead_code)]
+mod support;
+
 use gungraun::{library_benchmark, library_benchmark_group, main};
-use lol_html::errors::RewritingError;
 use lxml::HtmlDocument as LxmlDocument;
-use std::error::Error;
-use std::fmt;
 use std::hint::black_box;
-
-#[derive(Debug)]
-struct StopParsing;
-
-impl fmt::Display for StopParsing {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Stop parsing")
-    }
-}
-
-impl Error for StopParsing {}
+use support::{COMPARISON_SAVE, StopParsing, stopped_parsing};
 
 const MAX_ELEMENT_LEN: usize = 1000;
-const QUERY: &str = black_box("a");
-const COMPARISON_SAVE: Save = Save {
-    inner_html: true,
-    raw_text: false,
-    text: true,
-    attributes: true,
-};
+const QUERY: &str = "a";
 
 fn setup_html() -> String {
     let mut html = String::new();
@@ -38,7 +23,7 @@ fn setup_html() -> String {
     html
 }
 
-use scah::{Query, Save, parse};
+use scah::{Query, parse};
 #[library_benchmark]
 #[bench::scah(setup_html())]
 fn bench_scah(html: String) {
@@ -122,18 +107,9 @@ fn bench_lol_html(html: String) {
         })),
         |_: &[u8]| {},
     );
-    let res = rewriter.write(html.as_bytes());
-    match res {
-        Err(RewritingError::ContentHandlerError(e)) => {
-            if e.downcast_ref::<StopParsing>().is_some() {
-                return;
-            }
-            panic!("Unexpected error: {}", e);
-        }
-        Ok(_) => {
-            rewriter.end().unwrap();
-        }
-        Err(e) => panic!("Unexpected rewriting error: {}", e),
+    let write_result = rewriter.write(html.as_bytes());
+    if !stopped_parsing(write_result) {
+        rewriter.end().unwrap();
     }
 }
 
