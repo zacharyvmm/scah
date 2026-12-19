@@ -1,7 +1,7 @@
 //! Status codes, error handles, and the panic guard around every entry point.
 
 use crate::string::ScahStringView;
-use std::any::Any;
+use scah_ffi::panic_message;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
@@ -115,17 +115,6 @@ pub(crate) fn guard_value<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
-    let detail = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-    match detail {
-        Some(detail) => format!("internal panic in scah: {detail}"),
-        None => "internal panic in scah".to_owned(),
-    }
-}
-
 /// Borrow `ptr` as a reference, failing with `NullPointer` when it is NULL.
 ///
 /// # Safety
@@ -134,6 +123,23 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 pub(crate) unsafe fn deref<'a, T>(ptr: *const T, argument: &str) -> Result<&'a T> {
     // SAFETY: guaranteed by the caller.
     unsafe { ptr.as_ref() }.ok_or_else(|| Failure::null(argument))
+}
+
+/// Borrow `len` elements at `ptr` as a slice, failing with `NullPointer` when
+/// `ptr` is NULL and `len` is not zero.
+///
+/// # Safety
+///
+/// A non-NULL `ptr` must point to `len` readable elements that outlive `'a`.
+pub(crate) unsafe fn slice<'a, T>(ptr: *const T, len: usize, argument: &str) -> Result<&'a [T]> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() {
+        return Err(Failure::null(argument));
+    }
+    // SAFETY: guaranteed by the caller.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
 /// Check an out-pointer, failing with `NullPointer` when it is NULL.

@@ -259,6 +259,8 @@ breaking change). Rust code that reads results needs the changes in
 - `query!` reported "too many segments" for a save expression with too few
   path segments, such as `all()`. Any path other than `Save::<constructor>()`
   now gets an error that names the expected form. ([#178])
+- `scah_html_push_utf16` with a NULL `units` and a non-zero length reported
+  `` `html` must not be NULL `` instead of naming `units`.
 - Java reports the same messages on JNI as on the Foreign Function and Memory
   API: a contained panic is `internal panic in scah: …` rather than
   `scah panicked: …`. HTML of 4 GiB or more fails with

@@ -1,6 +1,6 @@
 //! Apache Arrow export of query results.
 
-use crate::error::{ErrorSlot, Failure, Result, ScahError, ScahStatus, deref, guard, out};
+use crate::error::{ErrorSlot, Failure, Result, ScahError, ScahStatus, deref, guard, out, slice};
 use crate::store::ScahStore;
 use crate::string::ScahStringView;
 use scah_ffi::arrow::{ArrowArray, ArrowError, ArrowSchema, ArrowTable};
@@ -88,12 +88,8 @@ pub unsafe extern "C" fn scah_store_export_arrow(
             // SAFETY: the caller passes a readable view.
             false => Some(unsafe { parent.to_str("parent") }?),
         };
-        let attributes = match (attributes.is_null(), attribute_count) {
-            (_, 0) => &[][..],
-            (true, _) => return Err(Failure::null("attributes")),
-            // SAFETY: the caller guarantees `attribute_count` readable views.
-            (false, count) => unsafe { std::slice::from_raw_parts(attributes, count) },
-        };
+        // SAFETY: the caller passes `attribute_count` readable views.
+        let attributes = unsafe { slice(attributes, attribute_count, "attributes") }?;
         let attributes = attributes
             .iter()
             .enumerate()

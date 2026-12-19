@@ -2,13 +2,14 @@
 
 use crate::error::{
     ErrorSlot, Failure, Result, ScahError, ScahStatus, deref, guard, guard_value, out, out_handle,
+    slice,
 };
-use crate::html::{ScahHtml, check_input_size, lone_surrogates, utf16_slice};
+use crate::html::{ScahHtml, lone_surrogates};
 use crate::query::ScahQuery;
 use crate::string::{ScahOptionalStringView, ScahStringView};
-use scah::{ElementId, ElementRef, Elements, ParseError};
+use scah::{ElementRef, Elements, ParseError};
 use scah_ffi::utf16::utf16_to_string;
-use scah_ffi::{OwnedQuery, OwnedStore};
+use scah_ffi::{ElementOutOfBounds, OwnedQuery, OwnedStore, check_html_len};
 use std::sync::Arc;
 
 /// Identifies an element within the store that produced it.
@@ -63,10 +64,12 @@ pub unsafe extern "C" fn scah_parse(
     // SAFETY: the caller passes a NULL or writable `out_error`.
     let out_error = unsafe { ErrorSlot::new(out_error) };
     guard(out_error, || {
+        // SAFETY: the caller passes a NULL or writable `out_store`.
+        let out_store = unsafe { out_handle(out_store, "out_store") }?;
         // SAFETY: guaranteed by the caller.
-        let (out_store, queries) = unsafe { parse_arguments(queries, count, out_store) }?;
+        let queries = unsafe { borrow_queries(queries, count) }?;
         // scah rejects HTML of 4 GiB or more; do so before copying it.
-        check_input_size(html.len)?;
+        check_html_len(html.len)?;
         // SAFETY: the caller passes a readable view.
         let html = unsafe { html.to_str("html") }?.to_owned();
         store_parse(html, &queries, out_store)
@@ -99,12 +102,14 @@ pub unsafe extern "C" fn scah_parse_utf16(
     // SAFETY: the caller passes a NULL or writable `out_error`.
     let out_error = unsafe { ErrorSlot::new(out_error) };
     guard(out_error, || {
+        // SAFETY: the caller passes a NULL or writable `out_store`.
+        let out_store = unsafe { out_handle(out_store, "out_store") }?;
         // SAFETY: guaranteed by the caller.
-        let (out_store, queries) = unsafe { parse_arguments(queries, count, out_store) }?;
+        let queries = unsafe { borrow_queries(queries, count) }?;
         // Every unit encodes to at least one byte.
-        check_input_size(len)?;
+        check_html_len(len)?;
         // SAFETY: the caller passes `len` readable units.
-        let units = unsafe { utf16_slice(html, len) }?;
+        let units = unsafe { slice(html, len, "html") }?;
         let html = utf16_to_string(units, lone_surrogates(reject_lone_surrogates))?;
         store_parse(html, &queries, out_store)
     })
@@ -135,8 +140,10 @@ pub unsafe extern "C" fn scah_parse_html(
     // SAFETY: the caller passes a NULL or writable `out_error`.
     let out_error = unsafe { ErrorSlot::new(out_error) };
     guard(out_error, || {
+        // SAFETY: the caller passes a NULL or writable `out_store`.
+        let out_store = unsafe { out_handle(out_store, "out_store") }?;
         // SAFETY: guaranteed by the caller.
-        let (out_store, queries) = unsafe { parse_arguments(queries, count, out_store) }?;
+        let queries = unsafe { borrow_queries(queries, count) }?;
         let html = html
             .ok_or_else(|| Failure::null("html"))?
             .encoder
@@ -145,27 +152,22 @@ pub unsafe extern "C" fn scah_parse_html(
     })
 }
 
-/// Check the arguments every parse entry point shares, clearing `*out_store`.
+/// Borrow the queries every parse entry point takes.
 ///
 /// # Safety
 ///
-/// As for `scah_parse`.
-unsafe fn parse_arguments<'q>(
+/// `queries` must be NULL or point to `count` readable pointers, each NULL or
+/// a query that outlives `'q`.
+unsafe fn borrow_queries<'q>(
     queries: *const *const ScahQuery,
     count: usize,
-    out_store: *mut *mut ScahStore,
-) -> Result<(*mut *mut ScahStore, Vec<&'q OwnedQuery>)> {
-    // SAFETY: the caller passes a NULL or writable `out_store`.
-    let out_store = unsafe { out_handle(out_store, "out_store") }?;
+) -> Result<Vec<&'q OwnedQuery>> {
     if count == 0 {
         return Err(ParseError::EmptyQueries.into());
     }
-    if queries.is_null() {
-        return Err(Failure::null("queries"));
-    }
-    // SAFETY: the caller guarantees `count` readable pointers.
-    let queries = unsafe { std::slice::from_raw_parts(queries, count) };
-    let queries = queries
+    // SAFETY: guaranteed by the caller.
+    let queries = unsafe { slice(queries, count, "queries") }?;
+    queries
         .iter()
         .enumerate()
         .map(|(index, &query)| {
@@ -175,8 +177,7 @@ unsafe fn parse_arguments<'q>(
                 None => Err(Failure::null(&format!("queries[{index}]"))),
             }
         })
-        .collect::<Result<Vec<_>>>()?;
-    Ok((out_store, queries))
+        .collect()
 }
 
 fn store_parse(
@@ -186,7 +187,7 @@ fn store_parse(
 ) -> Result<()> {
     let inner = Arc::new(OwnedStore::parse(html, queries)?);
     let store = Box::new(ScahStore { inner });
-    // SAFETY: `parse_arguments` checked it non-NULL and writable.
+    // SAFETY: each caller checked it non-NULL and writable with `out_handle`.
     unsafe { out_store.write(Box::into_raw(store)) };
     Ok(())
 }
@@ -201,6 +202,12 @@ impl From<ParseError> for Failure {
             ParseError::TextCaptureRequired => ScahStatus::InternalPanic,
         };
         Failure::new(status, err.to_string())
+    }
+}
+
+impl From<ElementOutOfBounds> for Failure {
+    fn from(err: ElementOutOfBounds) -> Self {
+        Failure::new(ScahStatus::IndexOutOfBounds, err.to_string())
     }
 }
 
@@ -403,19 +410,8 @@ unsafe fn lookup<'a>(
     element: ScahElementId,
 ) -> Result<ElementRef<'a, 'a, 'a>> {
     // SAFETY: guaranteed by the caller.
-    let store = unsafe { deref(store, "store") }?.inner.store();
-    if element >= store.len() {
-        return Err(Failure::new(
-            ScahStatus::IndexOutOfBounds,
-            format!(
-                "element id {element} is out of bounds for a store of {} elements",
-                store.len()
-            ),
-        ));
-    }
-    Ok(store
-        .element(ElementId::from(element))
-        .expect("ids below the store's length are valid"))
+    let store = unsafe { deref(store, "store") }?;
+    Ok(store.inner.element(element)?)
 }
 
 /// Read one value from an element into `*out_value`.
