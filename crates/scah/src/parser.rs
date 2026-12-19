@@ -519,9 +519,10 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
     }
 
     pub fn matches(self) -> Store<'html, 'query> {
-        self.out.store.finish()
+        self.finish()
     }
 
+    #[doc(hidden)]
     pub fn trace_parse_started(
         &mut self,
         #[cfg_attr(not(any(feature = "trace", test)), allow(unused_variables))] html_len: usize,
