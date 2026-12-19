@@ -24,6 +24,7 @@ import platform
 import re
 import subprocess
 import sys
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,39 +33,50 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RESULTS_DIR = REPO_ROOT / "benches" / "results"
 SUITES = ("rust", "python", "node", "java", "csharp")
 
+MS_PER_SECOND = 1e3
+NS_PER_MS = 1e6
+
+
+@dataclass(frozen=True, slots=True)
+class Scenario:
+    label: str
+    title: str
+    criterion_group: str
+    is_real_document: bool = False
+
+
 # Display order of README columns.
 SCENARIOS = {
-    "whatwg-all-links": {
-        "label": "WHATWG spec",
-        "title": "Every <a> in the WHATWG HTML specification",
-    },
-    "nested-all": {
-        "label": "Nested (all)",
-        "title": "Every product card, with nested title, rating, and description queries",
-    },
-    "nested-first": {
-        "label": "Nested (first)",
-        "title": "The first product card, with nested title, rating, and description queries",
-    },
-    "simple-all": {
-        "label": "Flat (all)",
-        "title": "Every <a> in a flat list of <div><a> pairs",
-    },
-    "simple-first": {
-        "label": "Flat (first)",
-        "title": "The first <a> in a flat list of <div><a> pairs",
-    },
+    "whatwg-all-links": Scenario(
+        label="WHATWG spec",
+        title="Every <a> in the WHATWG HTML specification",
+        criterion_group="whatwg_html_spec_all_links",
+        is_real_document=True,
+    ),
+    "nested-all": Scenario(
+        label="Nested (all)",
+        title="Every product card, with nested title, rating, and description queries",
+        criterion_group="nested_all_selection_comparison",
+    ),
+    "nested-first": Scenario(
+        label="Nested (first)",
+        title="The first product card, with nested title, rating, and description queries",
+        criterion_group="nested_first_selection_comparison",
+    ),
+    "simple-all": Scenario(
+        label="Flat (all)",
+        title="Every <a> in a flat list of <div><a> pairs",
+        criterion_group="simple_all_selection_comparison",
+    ),
+    "simple-first": Scenario(
+        label="Flat (first)",
+        title="The first <a> in a flat list of <div><a> pairs",
+        criterion_group="simple_first_selection_comparison",
+    ),
 }
 
-# Scenarios that parse a real document rather than generated elements.
-REAL_DOCUMENTS = {"whatwg-all-links"}
-
-CRITERION_GROUPS = {
-    "simple_all_selection_comparison": "simple-all",
-    "simple_first_selection_comparison": "simple-first",
-    "nested_all_selection_comparison": "nested-all",
-    "nested_first_selection_comparison": "nested-first",
-    "whatwg_html_spec_all_links": "whatwg-all-links",
+SCENARIO_BY_CRITERION_GROUP = {
+    scenario.criterion_group: name for name, scenario in SCENARIOS.items()
 }
 
 # The comparison groups also hold internal scah measurements, such as
@@ -77,7 +89,17 @@ MARKER = re.compile(
 )
 
 
-# --- environment ---------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class ResultRow:
+    """One library's timing in a results file, in milliseconds.
+
+    `size` is the generated element count, or None for a real document.
+    """
+
+    library: str
+    size: int | None
+    mean: float
+    stdev: float
 
 
 def _run(*args: str) -> str | None:
@@ -126,30 +148,34 @@ def capture_environment(runtime: str | None) -> dict:
     }
 
 
-# --- results files -------------------------------------------------------
-
-
 def result_path(suite: str, scenario: str) -> Path:
     return RESULTS_DIR / suite / f"{scenario}.json"
 
 
-def write_result(suite: str, scenario: str, environment: dict, results: list[dict]) -> Path:
+def write_result(suite: str, scenario: str, environment: dict, results: list[ResultRow]) -> Path:
     if scenario not in SCENARIOS:
         raise SystemExit(f"unknown scenario {scenario!r}; expected one of {list(SCENARIOS)}")
+    ordered = sorted(results, key=_smallest_size_then_fastest)
     document = {
         "schema_version": SCHEMA_VERSION,
         "suite": suite,
         "scenario": scenario,
-        "title": SCENARIOS[scenario]["title"],
+        "title": SCENARIOS[scenario].title,
         "unit": "ms",
         "environment": environment,
-        "results": sorted(results, key=lambda r: (r["size"] or 0, r["mean"])),
+        "results": [asdict(row) for row in ordered],
     }
     path = result_path(suite, scenario)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
     print(f"wrote {path}")
     return path
+
+
+def _smallest_size_then_fastest(row: ResultRow) -> tuple[int, float]:
+    real_document_first = 0
+    size = real_document_first if row.size is None else row.size
+    return (size, row.mean)
 
 
 def load_results(suite: str) -> dict[str, dict]:
@@ -159,9 +185,6 @@ def load_results(suite: str) -> dict[str, dict]:
         if path.exists():
             loaded[scenario] = json.loads(path.read_text())
     return loaded
-
-
-# --- importers -----------------------------------------------------------
 
 
 def import_criterion(path: Path) -> list[Path]:
@@ -178,25 +201,25 @@ def import_criterion(path: Path) -> list[Path]:
         if record.get("reason") == "benchmark-complete":
             latest[record["id"]] = record
 
-    by_scenario: dict[str, list[dict]] = {}
+    by_scenario: dict[str, list[ResultRow]] = {}
     for bench_id, record in latest.items():
         group, library, *rest = bench_id.split("/")
-        scenario = CRITERION_GROUPS.get(group)
+        scenario = SCENARIO_BY_CRITERION_GROUP.get(group)
         if scenario is None or library not in CRITERION_LIBRARIES:
             continue
-        per_iteration = [
+        has_size = bool(rest) and rest[0].isdigit()
+        per_iteration_ns = [
             measured / count
             for measured, count in zip(record["measured_values"], record["iteration_count"])
             if count
         ]
-        by_scenario.setdefault(scenario, []).append(
-            {
-                "library": library,
-                "size": int(rest[0]) if rest and rest[0].isdigit() else None,
-                "mean": record["mean"]["estimate"] / 1e6,
-                "stdev": _stdev(per_iteration) / 1e6,
-            }
+        row = ResultRow(
+            library=library,
+            size=int(rest[0]) if has_size else None,
+            mean=record["mean"]["estimate"] / NS_PER_MS,
+            stdev=_stdev(per_iteration_ns) / NS_PER_MS,
         )
+        by_scenario.setdefault(scenario, []).append(row)
 
     environment = capture_environment(_run("rustc", "--version"))
     return [
@@ -213,12 +236,12 @@ def import_pytest(
     if runtime is None and "python_version" in machine:
         runtime = f"{machine.get('python_implementation', 'Python')} {machine['python_version']}"
     results = [
-        {
-            "library": bench["name"],
-            "size": size,
-            "mean": bench["stats"]["mean"] * 1e3,
-            "stdev": bench["stats"]["stddev"] * 1e3,
-        }
+        ResultRow(
+            library=bench["name"],
+            size=size,
+            mean=bench["stats"]["mean"] * MS_PER_SECOND,
+            stdev=bench["stats"]["stddev"] * MS_PER_SECOND,
+        )
         for bench in data["benchmarks"]
     ]
     return write_result(suite, scenario, capture_environment(runtime), results)
@@ -231,21 +254,20 @@ def import_jmh(path: Path, size: int | None) -> list[Path]:
     its `library` parameter is the library.
     """
     runs = json.loads(path.read_text())
-    by_scenario: dict[str, list[dict]] = {}
+    by_scenario: dict[str, list[ResultRow]] = {}
     for run in runs:
         metric = run["primaryMetric"]
         if metric["scoreUnit"] != "ms/op":
             raise SystemExit(f"expected ms/op, got {metric['scoreUnit']} in {run['benchmark']}")
         scenario = _kebab(run["benchmark"].rsplit(".", 1)[1])
         iterations = [score for fork in metric["rawData"] for score in fork]
-        by_scenario.setdefault(scenario, []).append(
-            {
-                "library": run["params"]["library"],
-                "size": None if scenario in REAL_DOCUMENTS else size,
-                "mean": metric["score"],
-                "stdev": _stdev(iterations),
-            }
+        row = ResultRow(
+            library=run["params"]["library"],
+            size=_synthetic_size(scenario, size),
+            mean=metric["score"],
+            stdev=_stdev(iterations),
         )
+        by_scenario.setdefault(scenario, []).append(row)
 
     runtime = f"Java {runs[0]['jdkVersion']} ({runs[0]['vmName']})" if runs else None
     environment = capture_environment(runtime)
@@ -263,21 +285,20 @@ def import_benchmarkdotnet(path: Path, size: int | None) -> list[Path]:
     values, so the library comes from `FullName`, which keeps them whole.
     """
     data = json.loads(path.read_text())
-    by_scenario: dict[str, list[dict]] = {}
+    by_scenario: dict[str, list[ResultRow]] = {}
     for bench in data["Benchmarks"]:
         library = re.search(r'Library: "((?:[^"\\]|\\.)*)"', bench["FullName"])
         if library is None:
             raise SystemExit(f"no Library parameter in {bench['FullName']}")
         scenario = _kebab(bench["Method"])
         stats = bench["Statistics"]
-        by_scenario.setdefault(scenario, []).append(
-            {
-                "library": library.group(1),
-                "size": None if scenario in REAL_DOCUMENTS else size,
-                "mean": stats["Mean"] / 1e6,
-                "stdev": stats["StandardDeviation"] / 1e6,
-            }
+        row = ResultRow(
+            library=library.group(1),
+            size=_synthetic_size(scenario, size),
+            mean=stats["Mean"] / NS_PER_MS,
+            stdev=stats["StandardDeviation"] / NS_PER_MS,
         )
+        by_scenario.setdefault(scenario, []).append(row)
 
     runtime = data["HostEnvironmentInfo"]["RuntimeVersion"].split(" (")[0]
     environment = capture_environment(runtime)
@@ -285,6 +306,11 @@ def import_benchmarkdotnet(path: Path, size: int | None) -> list[Path]:
         write_result("csharp", scenario, environment, results)
         for scenario, results in by_scenario.items()
     ]
+
+
+def _synthetic_size(scenario: str, size: int | None) -> int | None:
+    is_real_document = scenario in SCENARIOS and SCENARIOS[scenario].is_real_document
+    return None if is_real_document else size
 
 
 def _kebab(name: str) -> str:
@@ -297,9 +323,6 @@ def _stdev(values: list[float]) -> float:
         return 0.0
     mean = sum(values) / len(values)
     return (sum((v - mean) ** 2 for v in values) / (len(values) - 1)) ** 0.5
-
-
-# --- README tables -------------------------------------------------------
 
 
 def format_duration(ms: float) -> str:
@@ -319,19 +342,75 @@ def format_ratio(ratio: float) -> str:
     return f"{ratio:.2f}×"
 
 
-def _headline(document: dict) -> dict[str, float]:
-    """Mean per library at the largest input size."""
-    sizes = [r["size"] or 0 for r in document["results"]]
-    largest = max(sizes, default=0)
-    return {
-        r["library"]: r["mean"]
-        for r in document["results"]
-        if (r["size"] or 0) == largest
-    }
+@dataclass(frozen=True, slots=True)
+class Column:
+    """One README column: each library's mean at the scenario's largest input."""
+
+    scenario: str
+    size: int | None
+    means: dict[str, float]
 
 
-def _baseline(means: dict[str, float]) -> str | None:
-    return next((name for name in means if name.lower() == "scah"), None)
+def headline_column(scenario: str, document: dict) -> Column:
+    rows = [ResultRow(**row) for row in document["results"]]
+    synthetic_sizes = [row.size for row in rows if row.size is not None]
+    largest_size = max(synthetic_sizes, default=None)
+    means = {row.library: row.mean for row in rows if row.size == largest_size}
+    return Column(scenario, largest_size, means)
+
+
+def find_baseline(libraries: list[str]) -> str | None:
+    return next((library for library in libraries if library.lower() == "scah"), None)
+
+
+def libraries_fastest_first(columns: list[Column]) -> list[str]:
+    """Each column's libraries from fastest to slowest, in column order, without repeats."""
+    libraries: list[str] = []
+    for column in columns:
+        for library in sorted(column.means, key=column.means.__getitem__):
+            if library not in libraries:
+                libraries.append(library)
+    return libraries
+
+
+def baseline_first(libraries: list[str], baseline: str | None) -> list[str]:
+    if baseline is None:
+        return libraries
+    others = [library for library in libraries if library != baseline]
+    return [baseline, *others]
+
+
+def library_row(library: str, columns: list[Column], baseline: str | None) -> list[str]:
+    is_baseline = library == baseline
+    cells = [f"**{library}**" if is_baseline else library]
+    for column in columns:
+        mean = column.means.get(library)
+        if mean is None:
+            cells.append("—")
+            continue
+        cell = format_duration(mean)
+        baseline_mean = column.means.get(baseline) if baseline is not None else None
+        if baseline_mean is not None and not is_baseline:
+            cell += f" ({format_ratio(mean / baseline_mean)})"
+        cells.append(f"**{cell}**" if is_baseline else cell)
+    return cells
+
+
+def table_notes(suite: str, columns: list[Column], dates: list[str]) -> str:
+    sizes = sorted({column.size for column in columns if column.size is not None})
+    first_date, last_date = dates[0], dates[-1]
+    measured = first_date if first_date == last_date else f"{first_date} to {last_date}"
+
+    notes = ["Mean time per parse and query; lower is better. Multipliers are relative to scah."]
+    if sizes:
+        size_list = ", ".join(f"{size:,}" for size in sizes)
+        notes.append(f"Synthetic inputs use {size_list} elements.")
+    notes.append(
+        f"Measured {measured}; "
+        f"raw data and run details in [`benches/results/{suite}`]"
+        f"(https://github.com/zacharyvmm/scah/tree/main/benches/results/{suite})."
+    )
+    return " ".join(notes)
 
 
 def render_table(suite: str) -> str:
@@ -339,47 +418,21 @@ def render_table(suite: str) -> str:
     if not documents:
         raise SystemExit(f"no results for suite {suite!r} in {RESULTS_DIR}")
 
-    columns = [(scenario, _headline(doc)) for scenario, doc in documents.items()]
+    columns = [headline_column(scenario, document) for scenario, document in documents.items()]
+    fastest_first = libraries_fastest_first(columns)
+    baseline = find_baseline(fastest_first)
+    libraries = baseline_first(fastest_first, baseline)
 
-    libraries: list[str] = []
-    for _, means in columns:
-        for library in sorted(means, key=means.get):
-            if library not in libraries:
-                libraries.append(library)
-    baseline = next((l for l in libraries if l.lower() == "scah"), None)
-    if baseline:
-        libraries.remove(baseline)
-        libraries.insert(0, baseline)
-
-    header = ["Library"] + [SCENARIOS[s]["label"] for s, _ in columns]
-    rows = [header, [":---"] + ["---:"] * len(columns)]
+    header = ["Library"] + [SCENARIOS[column.scenario].label for column in columns]
+    alignment = [":---"] + ["---:"] * len(columns)
+    rows = [header, alignment]
     for library in libraries:
-        cells = [f"**{library}**" if library == baseline else library]
-        for _, means in columns:
-            mean = means.get(library)
-            if mean is None:
-                cells.append("—")
-                continue
-            cell = format_duration(mean)
-            base = means.get(_baseline(means) or "")
-            if base and library != baseline:
-                cell += f" ({format_ratio(mean / base)})"
-            cells.append(f"**{cell}**" if library == baseline else cell)
-        rows.append(cells)
-
-    sizes = sorted({max((r["size"] or 0) for r in doc["results"]) for doc in documents.values()} - {0})
-    dates = sorted({doc["environment"]["date"] for doc in documents.values()})
-    notes = ["Mean time per parse and query; lower is better. Multipliers are relative to scah."]
-    if sizes:
-        notes.append(f"Synthetic inputs use {', '.join(f'{s:,}' for s in sizes)} elements.")
-    notes.append(
-        f"Measured {' to '.join(dict.fromkeys([dates[0], dates[-1]]))}; "
-        f"raw data and run details in [`benches/results/{suite}`]"
-        f"(https://github.com/zacharyvmm/scah/tree/main/benches/results/{suite})."
-    )
-
+        rows.append(library_row(library, columns, baseline))
     table = "\n".join("| " + " | ".join(row) + " |" for row in rows)
-    return f"{table}\n\n{' '.join(notes)}\n"
+
+    dates = sorted({document["environment"]["date"] for document in documents.values()})
+    notes = table_notes(suite, columns, dates)
+    return f"{table}\n\n{notes}\n"
 
 
 def render_readme(text: str) -> str:
@@ -388,7 +441,21 @@ def render_readme(text: str) -> str:
     )
 
 
-# --- cli -----------------------------------------------------------------
+def update_readmes(files: list[Path], *, check: bool) -> int:
+    stale = []
+    for file in files:
+        original = file.read_text()
+        updated = render_readme(original)
+        if updated == original:
+            continue
+        stale.append(str(file))
+        if not check:
+            file.write_text(updated)
+            print(f"updated {file}")
+    if check and stale:
+        print("benchmark tables are out of date; run `just bench-readme`:", *stale, sep="\n  ")
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -427,19 +494,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "import-benchmarkdotnet":
         import_benchmarkdotnet(args.input, args.size)
     elif args.command == "readme":
-        stale = []
-        for file in args.files:
-            original = file.read_text()
-            updated = render_readme(original)
-            if updated == original:
-                continue
-            stale.append(str(file))
-            if not args.check:
-                file.write_text(updated)
-                print(f"updated {file}")
-        if args.check and stale:
-            print("benchmark tables are out of date; run `just bench-readme`:", *stale, sep="\n  ")
-            return 1
+        return update_readmes(args.files, check=args.check)
     return 0
 
 

@@ -139,8 +139,8 @@ class ReportTests(unittest.TestCase):
             "simple-all",
             {"date": "2026-10-01"},
             [
-                {"library": "Other", "size": 10000, "mean": 5.0, "stdev": 0.1},
-                {"library": "Scah", "size": 10000, "mean": 2.0, "stdev": 0.1},
+                report.ResultRow(library="Other", size=10000, mean=5.0, stdev=0.1),
+                report.ResultRow(library="Scah", size=10000, mean=2.0, stdev=0.1),
             ],
         )
         text = "intro\n<!-- benchmarks:python -->\nstale\n<!-- /benchmarks:python -->\noutro\n"
