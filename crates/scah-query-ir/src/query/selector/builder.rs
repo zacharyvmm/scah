@@ -918,6 +918,9 @@ impl<'a> ElementPredicate<'a> {
             previous = Some(word);
         }
 
+        element.logical = LogicalPredicates::from(logical);
+        element.structural = StructuralPredicates::from(structural);
+        let is_empty_compound = element.name.is_none() && element.is_name_only() && !universal;
         match previous {
             Some(SelectionKeyWords::ID) => Err(SelectorParseError::new(
                 "missing id string",
@@ -927,24 +930,11 @@ impl<'a> ElementPredicate<'a> {
                 "missing class string",
                 reader.get_position(),
             )),
-            _ if element.name.is_none()
-                && element.id.is_none()
-                && element.classes.as_slice().is_empty()
-                && element.attributes.as_slice().is_empty()
-                && logical.is_empty()
-                && structural.is_empty()
-                && !universal =>
-            {
-                Err(SelectorParseError::new(
-                    "missing selector element",
-                    reader.get_position(),
-                ))
-            }
-            _ => {
-                element.logical = LogicalPredicates::from(logical);
-                element.structural = StructuralPredicates::from(structural);
-                Ok(element)
-            }
+            _ if is_empty_compound => Err(SelectorParseError::new(
+                "missing selector element",
+                reader.get_position(),
+            )),
+            _ => Ok(element),
         }
     }
 }

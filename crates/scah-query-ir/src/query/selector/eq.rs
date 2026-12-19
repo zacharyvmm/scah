@@ -77,6 +77,15 @@ impl<'a> ElementPredicate<'a> {
             .is_none_or(|expected| expected.eq_ignore_ascii_case(name))
     }
 
+    /// Whether the element name is the only thing this predicate checks.
+    pub(crate) const fn is_name_only(&self) -> bool {
+        self.id.is_none()
+            && self.classes.as_slice().is_empty()
+            && self.attributes.as_slice().is_empty()
+            && self.logical.as_slice().is_empty()
+            && self.structural.as_slice().is_empty()
+    }
+
     /// Whether evaluating this predicate needs `id`, `class`, or generic
     /// attributes in addition to the element name.
     #[inline]

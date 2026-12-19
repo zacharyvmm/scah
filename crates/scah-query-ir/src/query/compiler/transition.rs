@@ -1,8 +1,8 @@
 use crate::query::compiler::SelectorParseError;
 use crate::query::selector::{
-    self, Combinator, CompoundPosition, ElementPredicate, LocalLogicalPredicate,
-    MAX_SELECTOR_NESTING_DEPTH, StructuralPredicate, is_css_whitespace_char, next_step,
-    require_modeled_syntax,
+    self, AttributeSelection, Combinator, CompoundPosition, ElementPredicate,
+    LocalLogicalPredicate, MAX_SELECTOR_NESTING_DEPTH, StructuralPredicate, is_css_whitespace_char,
+    next_step, require_modeled_syntax,
 };
 use scah_html::Reader;
 
@@ -67,28 +67,16 @@ pub struct PredicateMetadata<'query> {
 impl<'query> PredicateMetadata<'query> {
     pub fn compile(predicate: &ElementPredicate<'query>) -> Self {
         let name = predicate.name;
+        let needs = field_needs(predicate);
         let mut attribute_names = Vec::new();
-        let mut needs_id = false;
-        let mut needs_class = false;
-        collect_metadata(
-            predicate,
-            &mut attribute_names,
-            &mut needs_id,
-            &mut needs_class,
-        );
-        needs_id |= predicate_needs_id(predicate);
-        needs_class |= predicate_needs_class(predicate);
+        collect_attribute_names(predicate, &mut attribute_names);
 
         Self {
             name,
             name_hash: name.map_or(0, ascii_case_insensitive_hash),
-            needs_id,
-            needs_class,
-            local_name_only: predicate.id.is_none()
-                && predicate.classes.as_slice().is_empty()
-                && predicate.attributes.as_slice().is_empty()
-                && predicate.logical.as_slice().is_empty()
-                && predicate.structural.as_slice().is_empty(),
+            needs_id: needs.id,
+            needs_class: needs.class,
+            local_name_only: predicate.is_name_only(),
             attribute_names: AttributeNames::Owned(attribute_names.into_boxed_slice()),
         }
     }
@@ -130,23 +118,17 @@ impl<'query> PredicateMetadata<'query> {
             return false;
         }
 
-        let needs_id = predicate_needs_id(predicate);
-        let needs_class = predicate_needs_class(predicate);
-        if self.needs_id != needs_id || self.needs_class != needs_class {
+        let needs = field_needs(predicate);
+        if self.needs_id != needs.id || self.needs_class != needs.class {
             return false;
         }
-        let local_name_only = predicate.id.is_none()
-            && predicate.classes.as_slice().is_empty()
-            && predicate.attributes.as_slice().is_empty()
-            && predicate.logical.as_slice().is_empty()
-            && predicate.structural.as_slice().is_empty();
-        if self.local_name_only != local_name_only {
+        if self.local_name_only != predicate.is_name_only() {
             return false;
         }
 
         let metadata_names = self.attribute_names.as_slice();
         let mut metadata_index = 0;
-        metadata_matches_predicate(predicate, metadata_names, &mut metadata_index)
+        attribute_names_match(predicate, metadata_names, &mut metadata_index)
             && metadata_index == metadata_names.len()
     }
 
@@ -180,127 +162,91 @@ impl<'query> PredicateMetadata<'query> {
     }
 }
 
-fn collect_metadata<'query>(
+fn collect_attribute_names<'query>(
     predicate: &ElementPredicate<'query>,
     attribute_names: &mut Vec<&'query str>,
-    needs_id: &mut bool,
-    needs_class: &mut bool,
 ) {
-    *needs_id |= predicate.id.is_some();
-    *needs_class |= !predicate.classes.as_slice().is_empty();
     for attribute in predicate.attributes.as_slice() {
-        if attribute.name.eq_ignore_ascii_case("id") {
-            *needs_id = true;
-        } else if attribute.name.eq_ignore_ascii_case("class") {
-            *needs_class = true;
-        } else if !attribute_names
+        let is_new = !attribute_names
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(attribute.name))
-        {
+            .any(|name| name.eq_ignore_ascii_case(attribute.name));
+        if !is_metadata_attribute(attribute.name) && is_new {
             attribute_names.push(attribute.name);
         }
     }
     for structural in predicate.structural.as_slice() {
-        if let crate::query::selector::StructuralPredicate::NthChildOf(_, filter) = structural {
-            for local in filter.as_slice() {
-                collect_metadata(local, attribute_names, needs_id, needs_class);
+        if let StructuralPredicate::NthChildOf(_, filter) = structural {
+            for alternative in filter.as_slice() {
+                collect_attribute_names(alternative, attribute_names);
             }
         }
     }
     for logical in predicate.logical.as_slice() {
-        let lists = match logical {
-            crate::query::selector::LocalLogicalPredicate::Not(list)
-            | crate::query::selector::LocalLogicalPredicate::Any(list) => list.as_slice(),
-        };
-        for local in lists {
-            collect_metadata(local, attribute_names, needs_id, needs_class);
+        let (LocalLogicalPredicate::Not(list) | LocalLogicalPredicate::Any(list)) = logical;
+        for alternative in list.as_slice() {
+            collect_attribute_names(alternative, attribute_names);
         }
     }
 }
 
-const fn predicate_needs_id(predicate: &ElementPredicate<'_>) -> bool {
-    if predicate.id.is_some() || has_attribute_named(predicate.attributes.as_slice(), "id") {
-        return true;
+/// Which of the fast `id` and `class` fields a predicate reads, counting the
+/// predicates nested in its selector lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FieldNeeds {
+    id: bool,
+    class: bool,
+}
+
+impl FieldNeeds {
+    const fn union(self, other: Self) -> Self {
+        Self {
+            id: self.id || other.id,
+            class: self.class || other.class,
+        }
     }
+}
+
+const fn field_needs(predicate: &ElementPredicate<'_>) -> FieldNeeds {
+    let attributes = predicate.attributes.as_slice();
+    let mut needs = FieldNeeds {
+        id: predicate.id.is_some() || has_attribute_named(attributes, "id"),
+        class: !predicate.classes.as_slice().is_empty() || has_attribute_named(attributes, "class"),
+    };
     let structural = predicate.structural.as_slice();
     let mut structural_index = 0;
     while structural_index < structural.len() {
-        if let crate::query::selector::StructuralPredicate::NthChildOf(_, filter) =
-            &structural[structural_index]
-        {
-            let filters = filter.as_slice();
-            let mut filter_index = 0;
-            while filter_index < filters.len() {
-                if predicate_needs_id(&filters[filter_index]) {
-                    return true;
-                }
-                filter_index += 1;
-            }
+        if let StructuralPredicate::NthChildOf(_, filter) = &structural[structural_index] {
+            needs = needs.union(list_field_needs(filter.as_slice()));
         }
         structural_index += 1;
     }
     let logical = predicate.logical.as_slice();
-    let mut index = 0;
-    while index < logical.len() {
-        let lists = match &logical[index] {
-            crate::query::selector::LocalLogicalPredicate::Not(list)
-            | crate::query::selector::LocalLogicalPredicate::Any(list) => list.as_slice(),
-        };
-        let mut local = 0;
-        while local < lists.len() {
-            if predicate_needs_id(&lists[local]) {
-                return true;
-            }
-            local += 1;
-        }
-        index += 1;
+    let mut logical_index = 0;
+    while logical_index < logical.len() {
+        let (LocalLogicalPredicate::Not(list) | LocalLogicalPredicate::Any(list)) =
+            &logical[logical_index];
+        needs = needs.union(list_field_needs(list.as_slice()));
+        logical_index += 1;
     }
-    false
+    needs
 }
 
-const fn predicate_needs_class(predicate: &ElementPredicate<'_>) -> bool {
-    if !predicate.classes.as_slice().is_empty()
-        || has_attribute_named(predicate.attributes.as_slice(), "class")
-    {
-        return true;
-    }
-    let structural = predicate.structural.as_slice();
-    let mut structural_index = 0;
-    while structural_index < structural.len() {
-        if let crate::query::selector::StructuralPredicate::NthChildOf(_, filter) =
-            &structural[structural_index]
-        {
-            let filters = filter.as_slice();
-            let mut filter_index = 0;
-            while filter_index < filters.len() {
-                if predicate_needs_class(&filters[filter_index]) {
-                    return true;
-                }
-                filter_index += 1;
-            }
-        }
-        structural_index += 1;
-    }
-    let logical = predicate.logical.as_slice();
+const fn list_field_needs(alternatives: &[ElementPredicate<'_>]) -> FieldNeeds {
+    let mut needs = FieldNeeds {
+        id: false,
+        class: false,
+    };
     let mut index = 0;
-    while index < logical.len() {
-        let lists = match &logical[index] {
-            crate::query::selector::LocalLogicalPredicate::Not(list)
-            | crate::query::selector::LocalLogicalPredicate::Any(list) => list.as_slice(),
-        };
-        let mut local = 0;
-        while local < lists.len() {
-            if predicate_needs_class(&lists[local]) {
-                return true;
-            }
-            local += 1;
-        }
+    while index < alternatives.len() {
+        needs = needs.union(field_needs(&alternatives[index]));
         index += 1;
     }
-    false
+    needs
 }
 
-const fn metadata_matches_predicate(
+/// Checks that `metadata_names` lists the predicate's generic attribute
+/// names in the order [`collect_attribute_names`] first meets them.
+const fn attribute_names_match(
     predicate: &ElementPredicate<'_>,
     metadata_names: &[&str],
     metadata_index: &mut usize,
@@ -315,37 +261,35 @@ const fn metadata_matches_predicate(
     let structural = predicate.structural.as_slice();
     let mut structural_index = 0;
     while structural_index < structural.len() {
-        if let crate::query::selector::StructuralPredicate::NthChildOf(_, filter) =
-            &structural[structural_index]
+        if let StructuralPredicate::NthChildOf(_, filter) = &structural[structural_index]
+            && !list_attribute_names_match(filter.as_slice(), metadata_names, metadata_index)
         {
-            let filters = filter.as_slice();
-            let mut filter_index = 0;
-            while filter_index < filters.len() {
-                if !metadata_matches_predicate(
-                    &filters[filter_index],
-                    metadata_names,
-                    metadata_index,
-                ) {
-                    return false;
-                }
-                filter_index += 1;
-            }
+            return false;
         }
         structural_index += 1;
     }
     let logical = predicate.logical.as_slice();
+    let mut logical_index = 0;
+    while logical_index < logical.len() {
+        let (LocalLogicalPredicate::Not(list) | LocalLogicalPredicate::Any(list)) =
+            &logical[logical_index];
+        if !list_attribute_names_match(list.as_slice(), metadata_names, metadata_index) {
+            return false;
+        }
+        logical_index += 1;
+    }
+    true
+}
+
+const fn list_attribute_names_match(
+    alternatives: &[ElementPredicate<'_>],
+    metadata_names: &[&str],
+    metadata_index: &mut usize,
+) -> bool {
     let mut index = 0;
-    while index < logical.len() {
-        let lists = match &logical[index] {
-            crate::query::selector::LocalLogicalPredicate::Not(list)
-            | crate::query::selector::LocalLogicalPredicate::Any(list) => list.as_slice(),
-        };
-        let mut local = 0;
-        while local < lists.len() {
-            if !metadata_matches_predicate(&lists[local], metadata_names, metadata_index) {
-                return false;
-            }
-            local += 1;
+    while index < alternatives.len() {
+        if !attribute_names_match(&alternatives[index], metadata_names, metadata_index) {
+            return false;
         }
         index += 1;
     }
@@ -353,7 +297,7 @@ const fn metadata_matches_predicate(
 }
 
 const fn metadata_matches_attributes(
-    attributes: &[crate::query::selector::AttributeSelection<'_>],
+    attributes: &[AttributeSelection<'_>],
     metadata_names: &[&str],
     metadata_index: &mut usize,
 ) -> bool {
@@ -685,10 +629,7 @@ const fn const_ascii_case_insensitive_eq(left: &str, right: &str) -> bool {
     true
 }
 
-const fn has_attribute_named(
-    attributes: &[crate::query::selector::AttributeSelection<'_>],
-    expected: &str,
-) -> bool {
+const fn has_attribute_named(attributes: &[AttributeSelection<'_>], expected: &str) -> bool {
     let mut index = 0;
     while index < attributes.len() {
         if const_ascii_case_insensitive_eq(attributes[index].name, expected) {
