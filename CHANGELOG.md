@@ -240,6 +240,9 @@ breaking change). Rust code that reads results needs the changes in
   `query!` reports an error in a nested selector on that selector's literal
   instead of the outermost one, so the byte in the message refers to the
   string the error is shown on. ([#143], [#150])
+- `query!` reported "too many segments" for a save expression with too few
+  path segments, such as `all()`. Any path other than `Save::<constructor>()`
+  now gets an error that names the expected form.
 
 ### Migrating from 0.1
 
