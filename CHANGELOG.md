@@ -83,6 +83,8 @@ breaking change). Rust code that reads results needs the changes in
 - `TraceEvent::ElementSaved::parent_id` is an `Option<ElementId>`, `None` for
   a result listed under the document, which `TraceStore::to_jsonl` writes as
   `"parent_id":null` instead of `4294967295`. ([#186])
+- `scah` no longer exports the undocumented `scah_trace!` and
+  `mut_prt_unchecked!` macros.
 - `StepPlan::first: bool` is replaced by `StepPlan::kind: SelectionKind`, so
   `plan.first` becomes `plan.kind == SelectionKind::First`. The unused
   `Program::transition`, `Program::has_children` (use `StepPlan::has_children`),
