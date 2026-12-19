@@ -50,7 +50,13 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
 /// [`Store`]'s lazily filled [`DecodedValues`]. It is derived from the rest
 /// of the store, so whether it has been filled yet doesn't affect equality.
 #[derive(Debug, Default)]
-pub(crate) struct DecodedCache(pub(crate) OnceLock<DecodedValues>);
+pub(crate) struct DecodedCache(OnceLock<DecodedValues>);
+
+impl DecodedCache {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.0.get().map_or(0, DecodedValues::heap_bytes)
+    }
+}
 
 impl PartialEq for DecodedCache {
     fn eq(&self, _: &Self) -> bool {
@@ -97,7 +103,7 @@ impl DecodedValues {
             .clone()
     }
 
-    pub(crate) fn heap_bytes(&self) -> usize {
+    fn heap_bytes(&self) -> usize {
         self.text.capacity() + self.values.capacity() * std::mem::size_of::<(usize, Range<usize>)>()
     }
 }

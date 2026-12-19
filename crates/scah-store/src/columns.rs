@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use crate::capacity_bytes;
+
 /// Offset of a [`Span`] that holds no value.
 const ABSENT: u32 = u32::MAX;
 
@@ -170,6 +172,18 @@ impl Columns {
         self.inner_html.clear();
         self.raw_text.clear();
         self.text.clear();
+    }
+
+    /// Heap bytes of the row columns: every column but the attributes.
+    pub(crate) fn row_bytes(&self) -> usize {
+        capacity_bytes(&self.rows)
+            + capacity_bytes(&self.inner_html)
+            + capacity_bytes(&self.raw_text)
+            + capacity_bytes(&self.text)
+    }
+
+    pub(crate) fn attribute_bytes(&self) -> usize {
+        capacity_bytes(&self.attribute_keys) + capacity_bytes(&self.attribute_values)
     }
 
     /// Reserve the rows this parse asked for in every optional column the

@@ -33,11 +33,11 @@ mod text;
 pub use builder::StoreBuilder;
 pub use columns::Content;
 use columns::{Columns, Span};
-use decoded::{DecodedCache, DecodedValues};
+use decoded::DecodedCache;
 pub use element::{Attributes, ElementRef, Elements};
 pub use field::{Buffer, Field};
 pub use id::ElementId;
-use index::StoreSection;
+use index::{ResultIndex, StoreSection};
 pub use text::{TextStore, TextTape};
 
 /// A query section, as the store needs to know it: the selector its
@@ -109,20 +109,8 @@ pub struct Store<'html, 'query> {
     roots: Box<[u32]>,
     /// Nested sections of every section, in declaration order.
     children: Box<[u32]>,
-    /// `(parent group, row)` per save, in document order. Group 0 is the
-    /// document; group `r + 1` is row `r`. Not recorded when every section
-    /// is a root: then every row is a document result.
-    edges: Vec<(u32, u32)>,
     record_edges: bool,
-    /// Group `g` owns one result slot per section it can hold results of
-    /// (the roots for the document, the row section's nested sections
-    /// otherwise), starting at slot `slot_starts[g]`. Built by
-    /// [`StoreBuilder::finish`].
-    slot_starts: Vec<u32>,
-    /// Results of slot `s` are `results[slot_offsets[s]..slot_offsets[s + 1]]`,
-    /// in document order.
-    slot_offsets: Vec<u32>,
-    results: Vec<ElementId>,
+    index: ResultIndex,
 }
 
 /// Heap bytes a [`Store`] holds, by role, as reported by
@@ -198,6 +186,11 @@ impl Default for CapacityOptions {
     }
 }
 
+/// Heap bytes `vec` holds: its capacity, not its length.
+fn capacity_bytes<T>(vec: &Vec<T>) -> usize {
+    vec.capacity() * std::mem::size_of::<T>()
+}
+
 /// Whether a looked-up selector names a section's selector. Callers usually
 /// pass the same string the query was built from, so compare addresses
 /// before bytes.
@@ -216,24 +209,13 @@ impl<'html, 'query: 'html> Default for Store<'html, 'query> {
 impl Drop for Store<'_, '_> {
     /// Keep the store's allocations for the next parse on this thread.
     fn drop(&mut self) {
-        fn emptied<T>(vec: &mut Vec<T>) -> Vec<T> {
-            let mut vec = std::mem::take(vec);
-            vec.clear();
-            vec
-        }
-        let mut columns = std::mem::take(&mut self.columns);
-        columns.clear();
-        let mut text = std::mem::take(&mut self.text);
-        text.raw_text.clear();
-        text.text.clear();
-        spare::keep(spare::StoreBuffers {
-            columns,
-            text,
-            edges: emptied(&mut self.edges),
-            slot_starts: emptied(&mut self.slot_starts),
-            slot_offsets: emptied(&mut self.slot_offsets),
-            results: emptied(&mut self.results),
-        });
+        let mut buffers = spare::StoreBuffers {
+            columns: std::mem::take(&mut self.columns),
+            text: std::mem::take(&mut self.text),
+            index: std::mem::take(&mut self.index),
+        };
+        buffers.clear();
+        spare::keep(buffers);
     }
 }
 
@@ -309,10 +291,7 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
         let spare::StoreBuffers {
             columns,
             text,
-            edges,
-            slot_starts,
-            slot_offsets,
-            results,
+            index,
         } = buffers;
         Self {
             html: "",
@@ -323,11 +302,8 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
             sections: Box::default(),
             roots: Box::default(),
             children: Box::default(),
-            edges,
             record_edges: true,
-            slot_starts,
-            slot_offsets,
-            results,
+            index,
         }
     }
 
@@ -396,29 +372,14 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
 
     /// Heap bytes held by this store, by role.
     pub fn heap_usage(&self) -> HeapUsage {
-        fn bytes<T>(vec: &Vec<T>) -> usize {
-            vec.capacity() * std::mem::size_of::<T>()
-        }
-        fn boxed<T>(slice: &[T]) -> usize {
-            std::mem::size_of_val(slice)
-        }
-        let columns = &self.columns;
+        let section_tree = std::mem::size_of_val(&*self.sections)
+            + std::mem::size_of_val(&*self.roots)
+            + std::mem::size_of_val(&*self.children);
         HeapUsage {
-            rows: bytes(&columns.rows)
-                + bytes(&columns.inner_html)
-                + bytes(&columns.raw_text)
-                + bytes(&columns.text),
-            results: boxed(&self.sections)
-                + boxed(&self.roots)
-                + boxed(&self.children)
-                + bytes(&self.edges)
-                + bytes(&self.slot_starts)
-                + bytes(&self.slot_offsets)
-                + bytes(&self.results),
-            attributes: bytes(&columns.attribute_keys)
-                + bytes(&columns.attribute_values)
-                + self.decoded.0.get().map_or(0, DecodedValues::heap_bytes),
-            text: self.text.raw_text.capacity() + self.text.text.capacity(),
+            rows: self.columns.row_bytes(),
+            results: section_tree + self.index.heap_bytes(),
+            attributes: self.columns.attribute_bytes() + self.decoded.heap_bytes(),
+            text: self.text.heap_bytes(),
         }
     }
 
@@ -465,14 +426,14 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
         if index >= self.child_sections(parent).len() {
             return None;
         }
-        let start = *self.slot_starts.get(parent.index() + 1)? as usize;
+        let start = *self.index.slot_starts.get(parent.index() + 1)? as usize;
         self.slot_results(start + index)
     }
 
     /// Number of results across all parents; a row listed under several
     /// parents counts once per parent.
     pub fn result_count(&self) -> usize {
-        self.results.len()
+        self.index.results.len()
     }
 
     /// Index of the first query whose selector is `selector`, the one

@@ -110,6 +110,17 @@ pub struct TextStore {
     pub text: TextTape,
 }
 
+impl TextStore {
+    pub(crate) fn clear(&mut self) {
+        self.raw_text.clear();
+        self.text.clear();
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.raw_text.capacity() + self.text.capacity()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -155,7 +155,7 @@ impl<'html, 'query: 'html> StoreBuilder<'html, 'query> {
         );
         if store.record_edges {
             let group = parent.map_or(0, |parent| parent.0 + 1);
-            store.edges.push((group, row.0));
+            store.index.edges.push((group, row.0));
         }
     }
 
