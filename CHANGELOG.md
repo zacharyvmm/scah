@@ -79,10 +79,10 @@ breaking change). Rust code that reads results needs the changes in
   decoder and its generated table move from `scah` to `scah-html`. ([#138], [#152])
 - `XHtmlParser::trace_parse_started` is no longer public. It was an internal
   hook of `parse`; `scah::debug::parse_traced` still records the
-  `ParseStarted` event.
+  `ParseStarted` event. ([#186])
 - `TraceEvent::ElementSaved::parent_id` is an `Option<ElementId>`, `None` for
   a result listed under the document, which `TraceStore::to_jsonl` writes as
-  `"parent_id":null` instead of `4294967295`.
+  `"parent_id":null` instead of `4294967295`. ([#186])
 - `StepPlan::first: bool` is replaced by `StepPlan::kind: SelectionKind`, so
   `plan.first` becomes `plan.kind == SelectionKind::First`. The unused
   `Program::transition`, `Program::has_children` (use `StepPlan::has_children`),
@@ -469,6 +469,7 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#178]: https://github.com/zacharyvmm/scah/pull/178
 [#183]: https://github.com/zacharyvmm/scah/pull/183
 [#184]: https://github.com/zacharyvmm/scah/pull/184
+[#186]: https://github.com/zacharyvmm/scah/pull/186
 [#187]: https://github.com/zacharyvmm/scah/pull/187
 [#188]: https://github.com/zacharyvmm/scah/pull/188
 [#189]: https://github.com/zacharyvmm/scah/pull/189
