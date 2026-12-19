@@ -18,8 +18,7 @@ mod text;
 #[cfg(feature = "bench-internals")]
 pub use text::TextPathStats;
 pub(crate) use text::{
-    ParserTextState, PendingSeparator, TextCaptureMode, TextEdgePolicy, TextElementBehavior,
-    TextElementFlags,
+    ParserTextState, PendingSeparator, TextEdgePolicy, TextElementBehavior, TextElementFlags,
 };
 
 use crate::Reader;
@@ -34,11 +33,13 @@ use scah_store::{ElementId, trim_collapsed_range};
 #[derive(Debug)]
 pub(crate) struct Capture {
     /// Saved elements still open, innermost last.
-    pending: Vec<PendingContent>,
-    mode: TextCaptureMode,
+    open_saves: Vec<PendingContent>,
+    requirements: TextRequirements,
     pub(crate) text: ParserTextState,
     /// Start of the source text not yet copied to the raw-text tape.
     raw_source_start: Option<usize>,
+    /// Start of the source text not yet normalized into the text tape.
+    text_source_start: Option<usize>,
     /// Open saved elements capturing raw text.
     raw_active: usize,
     /// Open saved elements capturing normalized text.
@@ -67,12 +68,12 @@ impl OpenText {
 
 impl Capture {
     pub(crate) fn new(requirements: TextRequirements) -> Self {
-        let text = ParserTextState::new(requirements);
         Self {
-            pending: Vec::new(),
-            mode: text.mode,
-            text,
+            open_saves: Vec::new(),
+            requirements,
+            text: ParserTextState::new(),
             raw_source_start: None,
+            text_source_start: None,
             raw_active: 0,
             text_active: 0,
         }
@@ -81,33 +82,23 @@ impl Capture {
     /// Whether the parse captures raw or normalized text.
     #[inline(always)]
     pub(crate) fn captures_any(&self) -> bool {
-        self.mode.captures_any()
+        self.requirements.any()
     }
 
     #[inline(always)]
     fn captures_text<const CAPTURE: bool>(&self) -> bool {
-        CAPTURE && self.mode.captures_text()
+        CAPTURE && self.requirements.text
     }
 
     #[inline(always)]
-    fn text_active<const CAPTURE: bool>(&self) -> bool {
+    fn any_text_open<const CAPTURE: bool>(&self) -> bool {
         CAPTURE && (self.raw_active > 0 || self.text_active > 0)
     }
 
     /// Whether no saved element is waiting for its close tag.
     #[inline(always)]
     pub(crate) fn idle(&self) -> bool {
-        self.pending.is_empty()
-    }
-
-    /// The text classification of a tag, when normalized text needs it.
-    #[inline(always)]
-    pub(crate) fn text_tag<const CAPTURE: bool>(&self, tag: TextTagFlags) -> TextTagFlags {
-        if self.captures_text::<CAPTURE>() {
-            tag
-        } else {
-            TextTagFlags::default()
-        }
+        self.open_saves.is_empty()
     }
 
     /// Whether open tags must be checked for the `hidden` attribute.
@@ -126,7 +117,7 @@ impl Capture {
         depth: DepthSize,
         out: &mut Output<'_, '_>,
     ) {
-        if self.text_active::<CAPTURE>() {
+        if self.any_text_open::<CAPTURE>() {
             self.flush_source_text(reader, end, depth, out);
         }
     }
@@ -148,7 +139,7 @@ impl Capture {
                 self.raw_source_start = Some(position);
             }
             if self.text_active > 0 {
-                self.text.mark_source_start(position);
+                self.text_source_start = Some(position);
             }
         }
     }
@@ -161,7 +152,7 @@ impl Capture {
         out: &mut Output<'_, '_>,
     ) {
         let raw_start = self.raw_source_start.take();
-        let text_start = self.text.source_start.take();
+        let text_start = self.text_source_start.take();
         if raw_start.is_none() && text_start.is_none() {
             return;
         }
@@ -178,6 +169,10 @@ impl Capture {
             out.store.text_mut().raw_text.push_str(raw);
         }
         if let Some(start) = text_start.filter(|start| *start < end) {
+            debug_assert!(
+                self.requirements.text,
+                "a text start is only recorded while a saved element captures text"
+            );
             let text = unsafe { reader.slice_unchecked(start..end) };
             self.text
                 .write_normalized_fragment(&mut out.store.text_mut().text, text, depth);
@@ -198,8 +193,7 @@ impl Capture {
                 edge: TextEdgePolicy::TrimCollapsedSeparators,
             };
         }
-        let hidden = element_has_hidden(element, &mut self.text);
-        let behavior = text_behavior_for(tag, hidden, &mut self.text);
+        let behavior = TextElementBehavior::new(tag, element_has_hidden(element));
         let edge = self.text.edge_policy_for_child(behavior, tag.is_cell());
         self.text.cancel_initial_newline();
         OpenText {
@@ -225,16 +219,14 @@ impl Capture {
         out: &mut Output<'html, 'query>,
     ) {
         let text_was_active = CAPTURE && self.text_active > 0;
-        let (new_raw, new_text) = if CAPTURE && !void {
-            hits.iter().fold((0, 0), |(raw, text), hit| {
-                (
-                    raw + usize::from(hit.save_raw_text),
-                    text + usize::from(hit.save_text),
-                )
-            })
-        } else {
-            (0, 0)
-        };
+        let mut new_raw = 0;
+        let mut new_text = 0;
+        if CAPTURE && !void {
+            for hit in hits {
+                new_raw += usize::from(hit.save_raw_text);
+                new_text += usize::from(hit.save_text);
+            }
+        }
         if let Some(behavior) = open.behavior
             && (text_was_active || new_text > 0)
         {
@@ -242,9 +234,9 @@ impl Capture {
                 self.text.discard_pending();
             }
             let tape = &mut out.store.text_mut().text;
-            self.text.before_open_element(tape, behavior, void);
+            let is_table_cell = open.tag.is_cell();
             self.text
-                .before_text_range_start(tape, behavior, open.edge, open.tag.is_cell());
+                .open_boundary(tape, behavior, open.edge, is_table_cell, void);
         }
         let (raw_start, text_start) = if CAPTURE {
             let tapes = out.store.text();
@@ -273,7 +265,7 @@ impl Capture {
         }
 
         for hit in hits.iter().filter(|hit| hit.needs_close_finalization()) {
-            self.pending.push(PendingContent::new(
+            self.open_saves.push(PendingContent::new(
                 hit.element_id,
                 depth,
                 hit.save_inner_html.then_some(inner_html_start),
@@ -287,7 +279,8 @@ impl Capture {
             self.text_active += new_text;
         }
         if let Some(behavior) = open.behavior {
-            self.text.after_open_element(behavior, depth);
+            self.text
+                .enter_element(behavior.stack_flags(open.tag), depth);
         }
     }
 
@@ -305,21 +298,21 @@ impl Capture {
         out: &mut Output<'html, 'query>,
     ) {
         debug_assert!(
-            self.pending
+            self.open_saves
                 .last()
                 .is_none_or(|content| content.depth <= depth),
-            "pending content outlived its element"
+            "an open save outlived its element"
         );
         // Most elements saved nothing: one comparison rules that out.
         if self
-            .pending
+            .open_saves
             .last()
             .is_some_and(|content| content.depth == depth)
         {
-            self.finish_pending::<CAPTURE>(depth, inner_html_end, reader, out);
+            self.finish_open_saves::<CAPTURE>(depth, inner_html_end, reader, out);
         }
         if self.captures_text::<CAPTURE>() {
-            self.text.after_close_element(text_flags, depth);
+            self.text.exit_element(text_flags, depth);
             if self.text_active == 0 {
                 self.text.discard_pending();
             } else if !text_flags.contains(TextElementFlags::SUPPRESSED) {
@@ -332,10 +325,10 @@ impl Capture {
         }
     }
 
-    /// Finish the pending records of the element closing at `depth`, which
-    /// are the innermost ones, in the order they were saved.
+    /// Finish the open saves of the element closing at `depth`, which are
+    /// the innermost ones, in the order they were saved.
     #[inline]
-    fn finish_pending<'html, 'query: 'html, const CAPTURE: bool>(
+    fn finish_open_saves<'html, 'query: 'html, const CAPTURE: bool>(
         &mut self,
         depth: DepthSize,
         inner_html_end: usize,
@@ -343,18 +336,20 @@ impl Capture {
         out: &mut Output<'html, 'query>,
     ) {
         let start = self
-            .pending
+            .open_saves
             .iter()
             .rposition(|content| content.depth != depth)
             .map_or(0, |index| index + 1);
-        let (mut raw, mut text) = (0, 0);
-        for content in &self.pending[start..] {
-            let (raw_text, normalized) =
-                finish_content::<CAPTURE>(content, inner_html_end, reader, out);
-            raw += usize::from(raw_text);
-            text += usize::from(normalized);
+        let mut raw = 0;
+        let mut text = 0;
+        for content in &self.open_saves[start..] {
+            finish_content::<CAPTURE>(content, inner_html_end, reader, out);
+            if CAPTURE {
+                raw += usize::from(content.raw_text_start().is_some());
+                text += usize::from(content.text_start().is_some());
+            }
         }
-        self.pending.truncate(start);
+        self.open_saves.truncate(start);
         debug_assert!(raw <= self.raw_active && text <= self.text_active);
         self.raw_active -= raw;
         self.text_active -= text;
@@ -366,15 +361,14 @@ impl Capture {
     }
 }
 
-/// Write the finished ranges of `content` to the store. Returns whether it
-/// captured raw text and normalized text.
+/// Write the finished ranges of `content` to the store.
 #[inline(always)]
 fn finish_content<'html, 'query: 'html, const CAPTURE: bool>(
     content: &PendingContent,
     inner_html_end: usize,
     reader: &Reader<'html>,
     out: &mut Output<'html, 'query>,
-) -> (bool, bool) {
+) {
     let inner_html = content
         .inner_html_start()
         // SAFETY: inner HTML starts after an open tag and ends at its close
@@ -383,7 +377,7 @@ fn finish_content<'html, 'query: 'html, const CAPTURE: bool>(
         .map(|start| unsafe { reader.slice_unchecked(start..inner_html_end) });
     if !CAPTURE {
         out.set_content(content.element_id, inner_html, None, None);
-        return (false, false);
+        return;
     }
     let tapes = out.store.text();
     let raw_text = content
@@ -396,51 +390,15 @@ fn finish_content<'html, 'query: 'html, const CAPTURE: bool>(
             TextEdgePolicy::Preserve => range,
         }
     });
-    let captured = (raw_text.is_some(), text.is_some());
     out.set_content(content.element_id, inner_html, raw_text, text);
-    captured
 }
 
 #[inline]
-fn element_has_hidden(element: &XHtmlElement<'_>, text: &mut ParserTextState) -> bool {
-    #[cfg(feature = "bench-internals")]
-    {
-        text.path_stats.hidden_attribute_scans += 1;
-    }
-    #[cfg(not(feature = "bench-internals"))]
-    let _ = text;
+fn element_has_hidden(element: &XHtmlElement<'_>) -> bool {
     element
         .attributes
         .iter()
         .any(|attr| attr.key.eq_ignore_ascii_case("hidden"))
-}
-
-#[inline]
-fn text_behavior_for(
-    tag: TextTagFlags,
-    has_hidden: bool,
-    text: &mut ParserTextState,
-) -> TextElementBehavior {
-    #[cfg(feature = "bench-internals")]
-    {
-        text.path_stats.normalized_behavior_computations += 1;
-    }
-    #[cfg(not(feature = "bench-internals"))]
-    let _ = text;
-    let suppressed = tag.is_suppressed() || has_hidden;
-    let preformatted = tag.is_preformatted();
-    let opening_separator = if suppressed {
-        PendingSeparator::None
-    } else if tag.is_block() || tag.is_row() {
-        PendingSeparator::LineBreak
-    } else {
-        PendingSeparator::None
-    };
-    TextElementBehavior {
-        suppressed,
-        preformatted,
-        opening_separator,
-    }
 }
 
 /// Sentinel for an inactive deferred content-start offset.
