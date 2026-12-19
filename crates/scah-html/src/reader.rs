@@ -142,7 +142,6 @@ impl<'a> Reader<'a> {
         let len = self.source().len();
 
         while self.position < len {
-            // Find the next delimiter byte
             let slice = &self.source()[self.position..];
             match slice.iter().position(|&b| b == delimiter) {
                 None => {
@@ -152,21 +151,18 @@ impl<'a> Reader<'a> {
                 Some(offset) => {
                     let candidate = self.position + offset;
 
-                    // Count consecutive escape bytes immediately before the delimiter
-                    let mut esc_count = 0usize;
+                    let mut escape_run_len = 0usize;
                     let mut scan = candidate;
                     while scan > 0 && self.source()[scan - 1] == escape {
-                        esc_count += 1;
+                        escape_run_len += 1;
                         scan -= 1;
                     }
 
-                    if esc_count.is_multiple_of(2) {
-                        // Even run: delimiter is unescaped
+                    if escape_run_len.is_multiple_of(2) {
                         self.position = candidate;
                         return;
                     }
 
-                    // Odd run: delimiter is escaped; skip past it and continue
                     self.position = candidate + 1;
                 }
             }
@@ -314,11 +310,6 @@ mod tests {
         assert_eq!(reader.get_position(), 16 * 1024);
         assert_eq!(reader.peek(), Some(b'<'));
     }
-
-    // ── next_until_unescaped ───────────────────────────────────
-
-    // Delimiter-first scanning: candidate delimiters are validated by counting
-    // the immediately preceding escape run.
 
     #[test]
     fn next_until_unescaped_stops_at_unescaped_delimiter() {

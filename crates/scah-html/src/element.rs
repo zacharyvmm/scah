@@ -24,11 +24,8 @@ pub struct Attribute<'html> {
 /// anything kept past the tag must be copied out.
 #[derive(Debug, PartialEq, Clone, Default)]
 pub struct XHtmlElement<'html> {
-    /// The tag name (e.g. `"div"`, `"a"`, `"section"`).
     pub name: &'html str,
-    /// The value of the `id` attribute, if present.
     pub id: Option<&'html str>,
-    /// The value of the `class` attribute, if present.
     pub class: Option<&'html str>,
     /// Every attribute parsed: the `class` and `id` above first, then the
     /// others in source order.
@@ -44,8 +41,6 @@ pub enum XHtmlTag<'html> {
 }
 
 impl<'html> XHtmlElement<'html> {
-    /// Set the name discovered by the structural indexer without parsing the
-    /// remainder of the tag.
     #[inline]
     pub fn set_name(&mut self, name: &'html str) {
         self.name = name;

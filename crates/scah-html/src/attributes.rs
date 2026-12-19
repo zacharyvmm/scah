@@ -79,7 +79,6 @@ impl<'a> ElementAttributeToken<'a> {
             EQUAL => Some(Self::Equal),
             END_OF_ELEMENT => None,
             _ => {
-                // Find end of word
                 reader.next_until_list(&WORD_BOUNDARIES);
                 // SAFETY: the word starts at the boundary the caller
                 // guarantees (or after ASCII whitespace or `/`) and ends at an
