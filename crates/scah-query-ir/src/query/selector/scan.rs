@@ -5,7 +5,7 @@
 //! [`scan`], so a delimiter inside a quoted string, an escape, a comment or a
 //! nested `()` / `[]` block can never split a selector.
 
-use super::trim_css_whitespace;
+use super::{Located, trim_css_whitespace};
 use crate::query::compiler::SelectorParseError;
 
 /// Syntax seen during a [`scan`] that matters to callers.
@@ -28,15 +28,19 @@ pub(crate) struct ScanSummary {
     pub unclosed_quote: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScanOutcome {
+    /// Index of the byte `visit` stopped the scan at.
+    pub stopped_at: Option<usize>,
+    pub summary: ScanSummary,
+}
+
 /// Walks selector source the way the CSS tokenizer groups it: quoted
 /// strings, backslash escapes and comments are opaque, and `(...)`, `[...]`
 /// and `{...}` blocks nest. `visit` receives every byte outside those constructs while no
 /// block is open (including a stray closer) and stops the scan by returning
-/// `true`. Returns the index where the scan stopped, if it did.
-pub(crate) fn scan(
-    source: &str,
-    mut visit: impl FnMut(usize, u8) -> bool,
-) -> (Option<usize>, ScanSummary) {
+/// `true`.
+pub(crate) fn scan(source: &str, mut visit: impl FnMut(usize, u8) -> bool) -> ScanOutcome {
     let bytes = source.as_bytes();
     let mut summary = ScanSummary::default();
     let mut blocks = Vec::new();
@@ -71,7 +75,10 @@ pub(crate) fn scan(
             summary.namespace.get_or_insert(index);
         }
         if blocks.is_empty() && visit(index, byte) {
-            return (Some(index), summary);
+            return ScanOutcome {
+                stopped_at: Some(index),
+                summary,
+            };
         }
         match byte {
             b'(' => blocks.push(b')'),
@@ -84,43 +91,47 @@ pub(crate) fn scan(
         }
         index += 1;
     }
-    (None, summary)
+    ScanOutcome {
+        stopped_at: None,
+        summary,
+    }
 }
 
 /// Splits a selector list on its top-level commas into its alternatives,
-/// trimmed of CSS whitespace, each paired with its byte offset in `source`.
+/// trimmed of CSS whitespace, each located at its byte offset in `source`.
 ///
-/// An empty alternative is paired with the position of the comma that makes
-/// it empty instead: the comma after it, or for the last alternative of a
+/// An empty alternative is located at the comma that makes it empty instead: the comma after it, or for the last alternative of a
 /// list, the comma before it. That is where an error about it points. A
 /// source with no commas is a single alternative.
-pub(crate) fn split_selector_list(source: &str) -> Vec<(usize, &str)> {
+pub(crate) fn split_selector_list(source: &str) -> Vec<Located<'_>> {
     let mut parts = Vec::new();
     let mut start = 0;
     scan(source, |index, byte| {
         if byte == b',' {
-            let (offset, part) = trim_css_whitespace(&source[start..index]);
-            parts.push((
-                if part.is_empty() {
-                    index
-                } else {
-                    start + offset
-                },
-                part,
-            ));
+            let part = trim_css_whitespace(&source[start..index]);
+            let offset = if part.text.is_empty() {
+                index
+            } else {
+                start + part.offset
+            };
+            parts.push(Located {
+                offset,
+                text: part.text,
+            });
             start = index + 1;
         }
         false
     });
-    let (offset, part) = trim_css_whitespace(&source[start..]);
-    parts.push((
-        if part.is_empty() {
-            start.saturating_sub(1)
-        } else {
-            start + offset
-        },
-        part,
-    ));
+    let last = trim_css_whitespace(&source[start..]);
+    let offset = if last.text.is_empty() {
+        start.saturating_sub(1)
+    } else {
+        start + last.offset
+    };
+    parts.push(Located {
+        offset,
+        text: last.text,
+    });
     parts
 }
 
@@ -128,7 +139,7 @@ pub(crate) fn split_selector_list(source: &str) -> Vec<(usize, &str)> {
 /// tokenizer does not model. Such a selector may be valid CSS that the
 /// tokenizer misreads, so it can never be classified as invalid.
 pub(crate) fn unmodeled_syntax_error(source: &str) -> Option<SelectorParseError> {
-    let (_, summary) = scan(source, |_, _| false);
+    let summary = scan(source, |_, _| false).summary;
     if let Some(position) = summary.escape {
         Some(SelectorParseError::unsupported(
             "CSS escapes are not supported",
@@ -246,7 +257,11 @@ mod tests {
             ("[x=(], .c", &[(0, "[x=(], .c")]),
             ("  .a ,\t.b  ", &[(2, ".a"), (7, ".b")]),
         ] {
-            assert_eq!(split_selector_list(source), expected, "{source}");
+            let parts: Vec<_> = split_selector_list(source)
+                .into_iter()
+                .map(|part| (part.offset, part.text))
+                .collect();
+            assert_eq!(parts, expected, "{source}");
         }
     }
 
@@ -262,15 +277,19 @@ mod tests {
             ("", &[(0, "")]),
             ("   ", &[(0, "")]),
         ] {
-            assert_eq!(split_selector_list(source), expected, "{source}");
+            let parts: Vec<_> = split_selector_list(source)
+                .into_iter()
+                .map(|part| (part.offset, part.text))
+                .collect();
+            assert_eq!(parts, expected, "{source}");
         }
     }
 
     #[test]
     fn escaped_closers_do_not_end_blocks() {
-        let (stop, _) = scan(r"[x=a\]b]), .c", |_, byte| byte == b')');
+        let stop = scan(r"[x=a\]b]), .c", |_, byte| byte == b')').stopped_at;
         assert_eq!(stop, Some(8));
-        let (stop, _) = scan(r".a\), .c)", |_, byte| byte == b')');
+        let stop = scan(r".a\), .c)", |_, byte| byte == b')').stopped_at;
         assert_eq!(stop, Some(8));
     }
 

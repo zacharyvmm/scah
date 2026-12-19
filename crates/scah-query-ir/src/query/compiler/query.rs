@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use super::builder::{QueryBuilder, Save, SelectionKind};
 use super::error::SelectorParseError;
-use super::transition::Transition;
+use super::transition::{SelectorScope, Transition};
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Clone, Copy)]
 pub struct TransitionId(pub usize);
@@ -227,28 +227,16 @@ impl<'query> Query<'query> {
         query: &'query str,
         save: Save,
     ) -> Result<QueryBuilder<'query>, SelectorParseError> {
-        Self::build_initial(query, save, SelectionKind::First, false)
+        Self::build_initial(query, save, SelectionKind::First, SelectorScope::Document)
     }
 
-    pub(crate) fn scoped(
+    pub(crate) fn build_initial(
         query: &'query str,
         save: Save,
         kind: SelectionKind,
+        scope: SelectorScope,
     ) -> Result<QueryBuilder<'query>, SelectorParseError> {
-        Self::build_initial(query, save, kind, true)
-    }
-
-    fn build_initial(
-        query: &'query str,
-        save: Save,
-        kind: SelectionKind,
-        scoped: bool,
-    ) -> Result<QueryBuilder<'query>, SelectorParseError> {
-        let paths = if scoped {
-            Transition::generate_scoped_transition_paths_from_string(query)?
-        } else {
-            Transition::generate_transition_paths_from_string(query)?
-        };
+        let paths = Transition::compile_selector_list(query, scope)?;
         let mut builder = QueryBuilder {
             states: Vec::new(),
             selection: Vec::new(),
@@ -277,7 +265,7 @@ impl<'query> Query<'query> {
     /// # Ok::<(), scah_query_ir::SelectorParseError>(())
     /// ```
     pub fn all(query: &'query str, save: Save) -> Result<QueryBuilder<'query>, SelectorParseError> {
-        Self::build_initial(query, save, SelectionKind::All, false)
+        Self::build_initial(query, save, SelectionKind::All, SelectorScope::Document)
     }
 }
 

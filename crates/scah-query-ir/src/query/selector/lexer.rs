@@ -5,15 +5,12 @@ use scah_html::Reader;
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Combinator {
-    // u4: Last Element Depth (size of stack)
     Child,       // `>`
     Descendant,  // ` `
     NextSibling, // `+`
     /// Later element siblings under the same parent (same document depth).
     SubsequentSibling, // `~`
-
-    // I'm pretty sure this does not apply to the scope of the project.
-    Namespace, // `|`
+    Namespace,   // `|`
 }
 
 impl Combinator {
@@ -61,96 +58,115 @@ impl<'a> Combinator {
     }
 }
 
-pub struct Lexer {}
-impl Lexer {
-    #[cfg(test)]
-    pub fn next<'query>(
-        reader: &mut Reader<'query>,
-        seen_selector: bool,
-    ) -> Option<(Combinator, ElementPredicate<'query>)> {
-        Self::try_next(reader, seen_selector).unwrap()
+/// Where a compound selector sits in its complex selector. A sibling
+/// combinator needs a compound before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompoundPosition {
+    First,
+    Later,
+}
+
+/// One compound selector and the combinator that leads to it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Step<'query> {
+    pub combinator: Combinator,
+    pub predicate: ElementPredicate<'query>,
+}
+
+/// Reads the next step of a complex selector, or `None` at the end of the
+/// source.
+pub(crate) fn next_step<'query>(
+    reader: &mut Reader<'query>,
+    position: CompoundPosition,
+) -> Result<Option<Step<'query>>, SelectorParseError> {
+    let Some(combinator) = parse_combinator(reader, position)? else {
+        return Ok(None);
+    };
+
+    let predicate = ElementPredicate::try_from(reader)?;
+    Ok(Some(Step {
+        combinator,
+        predicate,
+    }))
+}
+
+fn skip_css_whitespace(reader: &mut Reader<'_>) {
+    while let Some(token) = reader.peek() {
+        if !is_css_whitespace(token) {
+            break;
+        }
+        reader.skip();
     }
+}
 
-    pub fn try_next<'query>(
-        reader: &mut Reader<'query>,
-        seen_selector: bool,
-    ) -> Result<Option<(Combinator, ElementPredicate<'query>)>, SelectorParseError> {
-        let Some(combinator) = Self::parse_combinator(reader, seen_selector)? else {
-            return Ok(None);
-        };
+fn parse_combinator(
+    reader: &mut Reader<'_>,
+    position: CompoundPosition,
+) -> Result<Option<Combinator>, SelectorParseError> {
+    skip_css_whitespace(reader);
 
-        let element = ElementPredicate::try_from(reader)?;
-        Ok(Some((combinator, element)))
-    }
-
-    fn skip_css_whitespace(reader: &mut Reader<'_>) {
-        while let Some(token) = reader.peek() {
-            if !is_css_whitespace(token) {
-                break;
+    let is_first = position == CompoundPosition::First;
+    match reader.peek() {
+        None => Ok(None),
+        Some(b'>') => {
+            reader.skip();
+            skip_css_whitespace(reader);
+            Ok(Some(Combinator::Child))
+        }
+        Some(b'+') => {
+            if is_first {
+                return Err(SelectorParseError::new(
+                    "combinator '+' requires a preceding selector",
+                    reader.get_position(),
+                ));
             }
             reader.skip();
+            skip_css_whitespace(reader);
+            Ok(Some(Combinator::NextSibling))
         }
-    }
-
-    fn parse_combinator<'query>(
-        reader: &mut Reader<'query>,
-        seen_selector: bool,
-    ) -> Result<Option<Combinator>, SelectorParseError> {
-        Self::skip_css_whitespace(reader);
-
-        match reader.peek() {
-            None => Ok(None),
-            Some(b'>') => {
-                reader.skip();
-                Self::skip_css_whitespace(reader);
-                Ok(Some(Combinator::Child))
+        Some(b'~') => {
+            if is_first {
+                return Err(SelectorParseError::new(
+                    "combinator '~' requires a preceding selector",
+                    reader.get_position(),
+                ));
             }
-            Some(b'+') => {
-                if !seen_selector {
-                    return Err(SelectorParseError::new(
-                        "combinator '+' requires a preceding selector",
-                        reader.get_position(),
-                    ));
-                }
-                reader.skip();
-                Self::skip_css_whitespace(reader);
-                Ok(Some(Combinator::NextSibling))
-            }
-            Some(b'~') => {
-                if !seen_selector {
-                    return Err(SelectorParseError::new(
-                        "combinator '~' requires a preceding selector",
-                        reader.get_position(),
-                    ));
-                }
-                reader.skip();
-                Self::skip_css_whitespace(reader);
-                Ok(Some(Combinator::SubsequentSibling))
-            }
-            Some(b'|') => Err(SelectorParseError::new(
-                "unsupported combinator '|'",
-                reader.get_position(),
-            )),
-            Some(_) => Ok(Some(Combinator::Descendant)),
+            reader.skip();
+            skip_css_whitespace(reader);
+            Ok(Some(Combinator::SubsequentSibling))
         }
+        Some(b'|') => Err(SelectorParseError::new(
+            "unsupported combinator '|'",
+            reader.get_position(),
+        )),
+        Some(_) => Ok(Some(Combinator::Descendant)),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::CompoundPosition::{First, Later};
     use super::*;
     use crate::{AttributeSelections, ClassSelections};
+
+    fn expect_step<'query>(
+        reader: &mut Reader<'query>,
+        position: CompoundPosition,
+    ) -> (Combinator, ElementPredicate<'query>) {
+        let step = next_step(reader, position).unwrap().unwrap();
+        (step.combinator, step.predicate)
+    }
 
     #[test]
     fn test_whitespace_only_returns_none() {
         let mut reader = Reader::new("   \n\t  ");
-        assert_eq!(Lexer::try_next(&mut reader, false).unwrap(), None);
+        assert_eq!(next_step(&mut reader, First).unwrap(), None);
     }
 
     #[test]
     fn test_leading_whitespace_uses_descendant_combinator() {
         let mut reader = Reader::new("   article#main.hero");
-        let (combinator, element) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
+        let (combinator, element) = expect_step(&mut reader, First);
 
         assert_eq!(combinator, Combinator::Descendant);
         assert_eq!(
@@ -169,8 +185,8 @@ mod tests {
     #[test]
     fn test_basic_element_selection_with_combinator() {
         let mut reader = Reader::new("element#id.class > other#other_id.other_class");
-        let (first_combinator, first_element) = Lexer::next(&mut reader, false).unwrap();
-        let (second_combinator, second_element) = Lexer::next(&mut reader, true).unwrap();
+        let (first_combinator, first_element) = expect_step(&mut reader, First);
+        let (second_combinator, second_element) = expect_step(&mut reader, Later);
 
         assert_eq!(first_combinator, Combinator::Descendant);
 
@@ -204,7 +220,7 @@ mod tests {
     #[test]
     fn test_leading_subsequent_sibling_requires_selector() {
         let mut reader = Reader::new("~ element#id.class > other#other_id.other_class");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(
             error.message(),
@@ -215,7 +231,7 @@ mod tests {
     #[test]
     fn test_child_combinator_after_seen_selector() {
         let mut reader = Reader::new("> span.highlight");
-        let (combinator, element) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
+        let (combinator, element) = expect_step(&mut reader, First);
 
         assert_eq!(combinator, Combinator::Child);
         assert_eq!(
@@ -234,7 +250,7 @@ mod tests {
     #[test]
     fn test_missing_selector_after_child_combinator() {
         let mut reader = Reader::new(">   ");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "missing selector element");
     }
@@ -242,7 +258,7 @@ mod tests {
     #[test]
     fn test_leading_adjacent_sibling_requires_selector() {
         let mut reader = Reader::new("+ a");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(
             error.message(),
@@ -253,7 +269,7 @@ mod tests {
     #[test]
     fn test_unsupported_namespace_combinator_after_selector() {
         let mut reader = Reader::new("| a");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "unsupported combinator '|'");
     }
@@ -262,14 +278,14 @@ mod tests {
 
     fn assert_sibling_pair(selector: &str, expected: Combinator) {
         let mut reader = Reader::new(selector);
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("h1"));
         assert_eq!(second_guard, expected);
         assert_eq!(second.name, Some("p"));
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
@@ -311,52 +327,52 @@ mod tests {
             (Combinator::SubsequentSibling, "p"),
             (Combinator::Child, "span"),
         ];
-        let mut seen = false;
+        let mut position = First;
         for (expected_guard, expected_name) in steps {
-            let (guard, element) = Lexer::try_next(&mut reader, seen).unwrap().unwrap();
+            let (guard, element) = expect_step(&mut reader, position);
             assert_eq!(guard, expected_guard);
             assert_eq!(element.name, Some(expected_name));
-            seen = true;
+            position = Later;
         }
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn missing_selector_after_adjacent_sibling_is_rejected() {
         let mut reader = Reader::new("a +");
-        let _ = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let error = Lexer::try_next(&mut reader, true).unwrap_err();
+        let _ = expect_step(&mut reader, First);
+        let error = next_step(&mut reader, Later).unwrap_err();
         assert_eq!(error.message(), "missing selector element");
     }
 
     #[test]
     fn missing_selector_after_subsequent_sibling_is_rejected() {
         let mut reader = Reader::new("a ~");
-        let _ = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let error = Lexer::try_next(&mut reader, true).unwrap_err();
+        let _ = expect_step(&mut reader, First);
+        let error = next_step(&mut reader, Later).unwrap_err();
         assert_eq!(error.message(), "missing selector element");
     }
 
     #[test]
     fn adjacent_then_subsequent_combinator_sequence_is_rejected() {
         let mut reader = Reader::new("a + ~ b");
-        let _ = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let error = Lexer::try_next(&mut reader, true).unwrap_err();
+        let _ = expect_step(&mut reader, First);
+        let error = next_step(&mut reader, Later).unwrap_err();
         assert_eq!(error.message(), "missing selector element");
     }
 
     #[test]
     fn subsequent_then_adjacent_combinator_sequence_is_rejected() {
         let mut reader = Reader::new("a ~ + b");
-        let _ = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let error = Lexer::try_next(&mut reader, true).unwrap_err();
+        let _ = expect_step(&mut reader, First);
+        let error = next_step(&mut reader, Later).unwrap_err();
         assert_eq!(error.message(), "missing selector element");
     }
 
     #[test]
     fn test_illegal_character_bang() {
         let mut reader = Reader::new("!");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -364,7 +380,7 @@ mod tests {
     #[test]
     fn test_illegal_character_at() {
         let mut reader = Reader::new("@");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -372,7 +388,7 @@ mod tests {
     #[test]
     fn test_illegal_character_dollar() {
         let mut reader = Reader::new("$");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -380,7 +396,7 @@ mod tests {
     #[test]
     fn test_illegal_character_percent() {
         let mut reader = Reader::new("%");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -388,7 +404,7 @@ mod tests {
     #[test]
     fn test_illegal_character_caret() {
         let mut reader = Reader::new("^");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -396,7 +412,7 @@ mod tests {
     #[test]
     fn test_illegal_character_ampersand() {
         let mut reader = Reader::new("&");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -404,7 +420,7 @@ mod tests {
     #[test]
     fn test_illegal_character_open_paren() {
         let mut reader = Reader::new("(");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -412,7 +428,7 @@ mod tests {
     #[test]
     fn test_illegal_character_close_paren() {
         let mut reader = Reader::new(")");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -420,7 +436,7 @@ mod tests {
     #[test]
     fn test_illegal_character_question_mark() {
         let mut reader = Reader::new("?");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -428,7 +444,7 @@ mod tests {
     #[test]
     fn test_illegal_character_backtick() {
         let mut reader = Reader::new("`");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -436,7 +452,7 @@ mod tests {
     #[test]
     fn test_illegal_character_less_than() {
         let mut reader = Reader::new("<");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -444,7 +460,7 @@ mod tests {
     #[test]
     fn test_illegal_character_colon() {
         let mut reader = Reader::new(":");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -452,7 +468,7 @@ mod tests {
     #[test]
     fn test_illegal_character_semicolon() {
         let mut reader = Reader::new(";");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
 
         assert_eq!(error.message(), "illegal selector token");
     }
@@ -465,8 +481,8 @@ mod tests {
     #[test]
     fn child_combinator_without_spaces_decomposes() {
         let mut reader = Reader::new("main>section");
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("main"));
@@ -474,14 +490,14 @@ mod tests {
         assert_eq!(second_guard, Combinator::Child);
         assert_eq!(second.name, Some("section"));
 
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn child_combinator_with_left_space_decomposes() {
         let mut reader = Reader::new("main >section");
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("main"));
@@ -489,14 +505,14 @@ mod tests {
         assert_eq!(second_guard, Combinator::Child);
         assert_eq!(second.name, Some("section"));
 
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn child_combinator_with_right_space_decomposes() {
         let mut reader = Reader::new("main> section");
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("main"));
@@ -504,14 +520,14 @@ mod tests {
         assert_eq!(second_guard, Combinator::Child);
         assert_eq!(second.name, Some("section"));
 
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn child_combinator_with_both_spaces_decomposes() {
         let mut reader = Reader::new("main > section");
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("main"));
@@ -519,7 +535,7 @@ mod tests {
         assert_eq!(second_guard, Combinator::Child);
         assert_eq!(second.name, Some("section"));
 
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     // ── Descendant combinator whitespace ────────────────────────
@@ -527,8 +543,8 @@ mod tests {
     #[test]
     fn space_descendant_combinator_decomposes() {
         let mut reader = Reader::new("main section");
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("main"));
@@ -536,14 +552,14 @@ mod tests {
         assert_eq!(second_guard, Combinator::Descendant);
         assert_eq!(second.name, Some("section"));
 
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn tab_descendant_combinator_decomposes() {
         let mut reader = Reader::new("main\tsection");
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("main"));
@@ -551,14 +567,14 @@ mod tests {
         assert_eq!(second_guard, Combinator::Descendant);
         assert_eq!(second.name, Some("section"));
 
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn newline_descendant_combinator_decomposes() {
         let mut reader = Reader::new("main\nsection");
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("main"));
@@ -566,14 +582,14 @@ mod tests {
         assert_eq!(second_guard, Combinator::Descendant);
         assert_eq!(second.name, Some("section"));
 
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn carriage_return_descendant_combinator_decomposes() {
         let mut reader = Reader::new("main\rsection");
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("main"));
@@ -581,14 +597,14 @@ mod tests {
         assert_eq!(second_guard, Combinator::Descendant);
         assert_eq!(second.name, Some("section"));
 
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn form_feed_descendant_combinator_decomposes() {
         let mut reader = Reader::new("main\u{000C}section");
-        let (first_guard, first) = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        let (second_guard, second) = Lexer::try_next(&mut reader, true).unwrap().unwrap();
+        let (first_guard, first) = expect_step(&mut reader, First);
+        let (second_guard, second) = expect_step(&mut reader, Later);
 
         assert_eq!(first_guard, Combinator::Descendant);
         assert_eq!(first.name, Some("main"));
@@ -596,7 +612,7 @@ mod tests {
         assert_eq!(second_guard, Combinator::Descendant);
         assert_eq!(second.name, Some("section"));
 
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
@@ -605,7 +621,7 @@ mod tests {
         // descendant combinator. The parser must reject it as an illegal token
         // rather than treating it as ordinary whitespace.
         let mut reader = Reader::new("main\u{000B}section");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
         assert_eq!(error.message(), "illegal selector token");
     }
 
@@ -615,9 +631,9 @@ mod tests {
     #[test]
     fn trailing_vertical_tab_after_css_whitespace_is_rejected() {
         let mut reader = Reader::new("main \u{000B}");
-        let first = Lexer::try_next(&mut reader, false).unwrap().unwrap();
+        let first = expect_step(&mut reader, First);
         assert_eq!(first.1.name, Some("main"));
-        let error = Lexer::try_next(&mut reader, true).unwrap_err();
+        let error = next_step(&mut reader, Later).unwrap_err();
         assert_eq!(error.message(), "illegal selector token");
     }
 
@@ -625,7 +641,7 @@ mod tests {
     #[test]
     fn vertical_tab_alone_is_rejected() {
         let mut reader = Reader::new("\u{000B}");
-        let error = Lexer::try_next(&mut reader, false).unwrap_err();
+        let error = next_step(&mut reader, First).unwrap_err();
         assert_eq!(error.message(), "illegal selector token");
     }
 
@@ -633,27 +649,27 @@ mod tests {
     #[test]
     fn tab_vertical_tab_not_treated_as_css_whitespace() {
         let mut reader = Reader::new("main\t\u{000B}");
-        let first = Lexer::try_next(&mut reader, false).unwrap().unwrap();
+        let first = expect_step(&mut reader, First);
         assert_eq!(first.1.name, Some("main"));
-        let error = Lexer::try_next(&mut reader, true).unwrap_err();
+        let error = next_step(&mut reader, Later).unwrap_err();
         assert_eq!(error.message(), "illegal selector token");
     }
 
     #[test]
     fn newline_vertical_tab_not_treated_as_css_whitespace() {
         let mut reader = Reader::new("main\n\u{000B}");
-        let first = Lexer::try_next(&mut reader, false).unwrap().unwrap();
+        let first = expect_step(&mut reader, First);
         assert_eq!(first.1.name, Some("main"));
-        let error = Lexer::try_next(&mut reader, true).unwrap_err();
+        let error = next_step(&mut reader, Later).unwrap_err();
         assert_eq!(error.message(), "illegal selector token");
     }
 
     #[test]
     fn form_feed_vertical_tab_not_treated_as_css_whitespace() {
         let mut reader = Reader::new("main\u{000C}\u{000B}");
-        let first = Lexer::try_next(&mut reader, false).unwrap().unwrap();
+        let first = expect_step(&mut reader, First);
         assert_eq!(first.1.name, Some("main"));
-        let error = Lexer::try_next(&mut reader, true).unwrap_err();
+        let error = next_step(&mut reader, Later).unwrap_err();
         assert_eq!(error.message(), "illegal selector token");
     }
 
@@ -661,36 +677,36 @@ mod tests {
     #[test]
     fn space_trailing_whitespace_terminates() {
         let mut reader = Reader::new("main ");
-        let _ = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        let _ = expect_step(&mut reader, First);
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn tab_trailing_whitespace_terminates() {
         let mut reader = Reader::new("main\t");
-        let _ = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        let _ = expect_step(&mut reader, First);
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn newline_trailing_whitespace_terminates() {
         let mut reader = Reader::new("main\n");
-        let _ = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        let _ = expect_step(&mut reader, First);
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn carriage_return_trailing_whitespace_terminates() {
         let mut reader = Reader::new("main\r");
-        let _ = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        let _ = expect_step(&mut reader, First);
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     #[test]
     fn form_feed_trailing_whitespace_terminates() {
         let mut reader = Reader::new("main\u{000C}");
-        let _ = Lexer::try_next(&mut reader, false).unwrap().unwrap();
-        assert!(Lexer::try_next(&mut reader, true).unwrap().is_none());
+        let _ = expect_step(&mut reader, First);
+        assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
     // ── Combinator::try_from tests ────────────────────────────────
