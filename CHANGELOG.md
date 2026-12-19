@@ -80,6 +80,12 @@ breaking change). Rust code that reads results needs the changes in
 - `LazyQueryBuilder::to_query`, which panicked on an invalid selector, is
   removed. Call `try_to_query`, whose safety contract is now documented.
   ([#163])
+- `Combinator::try_from(&mut Reader)` and the `From<&mut Reader>` impls for
+  `ElementPredicate` and `AttributeSelection` are removed. Only tests called
+  them: `Combinator::try_from` read combinators by its own rules, accepting
+  `|` and a leading `+` that selectors reject, and the `From` impls panicked
+  on an invalid selector. Parse selectors with `Query::all`, `Query::first`,
+  or `ElementPredicate::try_from`, which return an error.
 
 ### Added
 
