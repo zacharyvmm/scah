@@ -87,7 +87,7 @@ breaking change). Rust code that reads results needs the changes in
   ([#163])
 - `Reader::peek_at`, `Reader::next_while`, `Reader::match_ignore_case`,
   `Reader::preceding_bytes_eq`, and `XHtmlElement::is_self_closing` are
-  removed. Nothing in scah used them.
+  removed. Nothing in scah used them. ([#184])
 - `Combinator::try_from(&mut Reader)` and the `From<&mut Reader>` impls for
   `ElementPredicate` and `AttributeSelection` are removed. Only tests called
   them: `Combinator::try_from` read combinators by its own rules, accepting
@@ -462,6 +462,7 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#163]: https://github.com/zacharyvmm/scah/pull/163
 [#178]: https://github.com/zacharyvmm/scah/pull/178
 [#183]: https://github.com/zacharyvmm/scah/pull/183
+[#184]: https://github.com/zacharyvmm/scah/pull/184
 [#187]: https://github.com/zacharyvmm/scah/pull/187
 [#188]: https://github.com/zacharyvmm/scah/pull/188
 [#189]: https://github.com/zacharyvmm/scah/pull/189
