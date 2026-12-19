@@ -127,10 +127,20 @@ pub(super) fn export_schema(columns: &[Column]) -> ArrowSchema {
                     (c"vu", if *nullable { ARROW_FLAG_NULLABLE } else { 0 })
                 }
             };
-            new_schema(format, column.name.clone(), flags, Vec::new())
+            new_schema(SchemaParts {
+                format,
+                name: column.name.clone(),
+                flags,
+                children: Vec::new(),
+            })
         })
         .collect();
-    new_schema(c"+s", CString::default(), 0, children)
+    new_schema(SchemaParts {
+        format: c"+s",
+        name: CString::default(),
+        flags: 0,
+        children,
+    })
 }
 
 /// The data of `table` as one struct array.
@@ -143,24 +153,26 @@ pub(super) fn export_array(table: &Arc<ArrowTable>) -> ArrowArray {
     // A struct array has a single buffer, its validity bitmap, which is
     // omitted because no row is null.
     new_array(
-        table.clone(),
-        table.num_rows,
-        0,
-        vec![ptr::null()],
-        Vec::new(),
-        children,
+        table,
+        ArrayParts {
+            null_count: 0,
+            buffers: vec![ptr::null()],
+            variadic_sizes: Vec::new(),
+            children,
+        },
     )
 }
 
 fn export_column(table: &Arc<ArrowTable>, data: &ColumnData) -> ArrowArray {
     match data {
         ColumnData::UInt32(values) => new_array(
-            table.clone(),
-            table.num_rows,
-            0,
-            vec![ptr::null(), values.as_ptr().cast()],
-            Vec::new(),
-            Vec::new(),
+            table,
+            ArrayParts {
+                null_count: 0,
+                buffers: vec![ptr::null(), values.as_ptr().cast()],
+                variadic_sizes: Vec::new(),
+                children: Vec::new(),
+            },
         ),
         ColumnData::Utf8View {
             views,
@@ -183,12 +195,13 @@ fn export_column(table: &Arc<ArrowTable>, data: &ColumnData) -> ArrowArray {
             // into the private data below.
             buffers.push(variadic_sizes.as_ptr().cast());
             new_array(
-                table.clone(),
-                table.num_rows,
-                *null_count,
-                buffers,
-                variadic_sizes,
-                Vec::new(),
+                table,
+                ArrayParts {
+                    null_count: *null_count,
+                    buffers,
+                    variadic_sizes,
+                    children: Vec::new(),
+                },
             )
         }
     }
@@ -209,8 +222,12 @@ pub(super) fn export_stream(table: Arc<ArrowTable>) -> ArrowArrayStream {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Schema export
+struct SchemaParts {
+    format: &'static CStr,
+    name: CString,
+    flags: i64,
+    children: Vec<ArrowSchema>,
+}
 
 struct SchemaPrivate {
     name: CString,
@@ -219,12 +236,13 @@ struct SchemaPrivate {
     child_ptrs: Vec<*mut ArrowSchema>,
 }
 
-fn new_schema(
-    format: &'static CStr,
-    name: CString,
-    flags: i64,
-    mut children: Vec<ArrowSchema>,
-) -> ArrowSchema {
+fn new_schema(parts: SchemaParts) -> ArrowSchema {
+    let SchemaParts {
+        format,
+        name,
+        flags,
+        mut children,
+    } = parts;
     let child_ptrs: Vec<*mut ArrowSchema> = (0..children.len())
         // SAFETY: `i` is in bounds. `as_mut_ptr` does not create a reference
         // to the elements, so the pointers stay valid while the vector's heap
@@ -269,8 +287,12 @@ unsafe extern "C" fn release_schema(schema: *mut ArrowSchema) {
     *schema = ArrowSchema::released();
 }
 
-// ---------------------------------------------------------------------------
-// Array export
+struct ArrayParts {
+    null_count: usize,
+    buffers: Vec<*const c_void>,
+    variadic_sizes: Vec<i64>,
+    children: Vec<ArrowArray>,
+}
 
 struct ArrayPrivate {
     /// Keeps every buffer alive: the table's columns and, through the table,
@@ -283,20 +305,21 @@ struct ArrayPrivate {
     child_ptrs: Vec<*mut ArrowArray>,
 }
 
-fn new_array(
-    table: Arc<ArrowTable>,
-    length: usize,
-    null_count: usize,
-    buffers: Vec<*const c_void>,
-    variadic_sizes: Vec<i64>,
-    mut children: Vec<ArrowArray>,
-) -> ArrowArray {
+/// An array of `table`'s rows, holding a reference to `table`.
+fn new_array(table: &Arc<ArrowTable>, parts: ArrayParts) -> ArrowArray {
+    let ArrayParts {
+        null_count,
+        buffers,
+        variadic_sizes,
+        mut children,
+    } = parts;
+    let length = table.num_rows;
     let child_ptrs: Vec<*mut ArrowArray> = (0..children.len())
         // SAFETY: as in `new_schema`.
         .map(|i| unsafe { children.as_mut_ptr().add(i) })
         .collect();
     let mut private = Box::new(ArrayPrivate {
-        _table: table,
+        _table: table.clone(),
         buffers,
         _variadic_sizes: variadic_sizes,
         children,
@@ -335,9 +358,6 @@ unsafe extern "C" fn release_array(array: *mut ArrowArray) {
     drop(private);
     *array = ArrowArray::released();
 }
-
-// ---------------------------------------------------------------------------
-// Stream export
 
 struct StreamPrivate {
     table: Arc<ArrowTable>,
