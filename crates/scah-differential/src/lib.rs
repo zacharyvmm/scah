@@ -76,11 +76,26 @@ const SAVES: &[SaveKind] = &[
     SaveKind::OnlyRawText,
 ];
 
+/// Whether a section keeps every match or only the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    All,
+    First,
+}
+
+/// Whether a selector matches from the document or from a parent match,
+/// where it may start with a combinator such as `> `.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Document,
+    Nested,
+}
+
 /// One query section and its nested sections.
 #[derive(Debug, Clone)]
 pub struct SectionSpec {
     pub selector: &'static str,
-    pub first: bool,
+    pub selection: Selection,
     pub save: SaveKind,
     pub children: Vec<SectionSpec>,
 }
@@ -103,7 +118,7 @@ impl Case {
         html.push_str("end");
 
         let count = 1 + rng.below(3);
-        let queries = generate_sections(rng, count, false, 0);
+        let queries = generate_sections(rng, count, Scope::Document, 0);
         Self { html, queries }
     }
 
@@ -117,11 +132,15 @@ impl Case {
 }
 
 fn describe_section(section: &SectionSpec, indent: usize, out: &mut String) {
+    let selection = match section.selection {
+        Selection::All => "all",
+        Selection::First => "first",
+    };
     let _ = writeln!(
         out,
         "{}{}({:?}, {:?})",
         "  ".repeat(indent),
-        if section.first { "first" } else { "all" },
+        selection,
         section.selector,
         section.save
     );
@@ -231,9 +250,9 @@ fn generate_compound(rng: &mut Rng) -> String {
     compound
 }
 
-fn generate_complex(rng: &mut Rng, scoped: bool) -> String {
+fn generate_complex(rng: &mut Rng, scope: Scope) -> String {
     let mut selector = String::new();
-    if scoped && rng.chance(35) {
+    if scope == Scope::Nested && rng.chance(35) {
         selector.push_str("> ");
     }
     selector.push_str(&generate_compound(rng));
@@ -247,10 +266,10 @@ fn generate_complex(rng: &mut Rng, scoped: bool) -> String {
 /// Sibling sections with distinct selectors: 0.1.0 merged the results of
 /// sections that shared a selector string (#91), so the releases only agree
 /// when they do not.
-fn generate_sections(rng: &mut Rng, count: usize, scoped: bool, depth: usize) -> Vec<SectionSpec> {
+fn generate_sections(rng: &mut Rng, count: usize, scope: Scope, depth: usize) -> Vec<SectionSpec> {
     let mut sections: Vec<SectionSpec> = Vec::with_capacity(count);
     while sections.len() < count {
-        let section = generate_section(rng, scoped, depth);
+        let section = generate_section(rng, scope, depth);
         if sections
             .iter()
             .all(|existing| existing.selector != section.selector)
@@ -261,23 +280,31 @@ fn generate_sections(rng: &mut Rng, count: usize, scoped: bool, depth: usize) ->
     sections
 }
 
-fn generate_section(rng: &mut Rng, scoped: bool, depth: usize) -> SectionSpec {
-    let mut selector = generate_complex(rng, scoped);
+fn generate_section(rng: &mut Rng, scope: Scope, depth: usize) -> SectionSpec {
+    let mut selector = generate_complex(rng, scope);
     if rng.chance(15) {
         selector.push_str(", ");
-        selector.push_str(&generate_complex(rng, scoped));
+        selector.push_str(&generate_complex(rng, scope));
     }
     let children = if depth < 2 && rng.chance(50) {
         let count = 1 + rng.below(2);
-        generate_sections(rng, count, true, depth + 1)
+        generate_sections(rng, count, Scope::Nested, depth + 1)
     } else {
         Vec::new()
     };
     SectionSpec {
         selector: Box::leak(selector.into_boxed_str()),
-        first: rng.chance(30),
+        selection: generate_selection(rng),
         save: SAVES[rng.below(SAVES.len())],
         children,
+    }
+}
+
+fn generate_selection(rng: &mut Rng) -> Selection {
+    if rng.chance(30) {
+        Selection::First
+    } else {
+        Selection::All
     }
 }
 
@@ -299,10 +326,20 @@ macro_rules! engine {
                 }
             }
 
-            fn with_children(
-                builder: QueryBuilder<'static>,
+            /// Build `section` and its nested sections. `parent` is the
+            /// factory of the enclosing section, or `None` at document scope.
+            fn section_builder(
                 section: &SectionSpec,
+                parent: Option<&QueryFactory>,
             ) -> Result<QueryBuilder<'static>, $krate::SelectorParseError> {
+                let selector = section.selector;
+                let save = save(section.save);
+                let builder = match (parent, section.selection) {
+                    (None, Selection::All) => Query::all(selector, save)?,
+                    (None, Selection::First) => Query::first(selector, save)?,
+                    (Some(factory), Selection::All) => factory.all(selector, save)?,
+                    (Some(factory), Selection::First) => factory.first(selector, save)?,
+                };
                 if section.children.is_empty() {
                     return Ok(builder);
                 }
@@ -310,26 +347,15 @@ macro_rules! engine {
                     section
                         .children
                         .iter()
-                        .map(|child| {
-                            let builder = if child.first {
-                                factory.first(child.selector, save(child.save))?
-                            } else {
-                                factory.all(child.selector, save(child.save))?
-                            };
-                            with_children(builder, child)
-                        })
+                        .map(|child| section_builder(child, Some(&factory)))
                         .collect::<Result<Vec<_>, _>>()
                 })
             }
 
             let mut queries = Vec::new();
             for section in &case.queries {
-                let builder = if section.first {
-                    Query::first(section.selector, save(section.save)).ok()?
-                } else {
-                    Query::all(section.selector, save(section.save)).ok()?
-                };
-                queries.push(with_children(builder, section).ok()?.build());
+                let builder = section_builder(section, None).ok()?;
+                queries.push(builder.build());
             }
             let html: &'static str = Box::leak(case.html.clone().into_boxed_str());
             let queries: &'static [Query<'static>] = Box::leak(queries.into_boxed_slice());
