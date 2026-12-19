@@ -30,6 +30,7 @@ use scah_html::{
 };
 use scah_store::StoreBuilder;
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 
 #[derive(Default)]
 struct ParserTempState<'html, 'query> {
@@ -145,11 +146,12 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
             return false;
         }
         self.bind_source(reader);
-        if self.capture.captures_any() {
+        let flow = if self.capture.captures_any() {
             self.next_mode::<true>(reader)
         } else {
             self.next_mode::<false>(reader)
-        }
+        };
+        flow.is_continue()
     }
 
     /// Read the rest of the document, with text capture if any query saves
@@ -178,7 +180,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
     ) -> Result<(), ParseError> {
         if self.parse_error.is_none() {
             self.bind_source(reader);
-            while self.next_mode::<CAPTURE>(reader) {}
+            while self.next_mode::<CAPTURE>(reader).is_continue() {}
         }
         match self.take_parse_error() {
             Some(error) => Err(error),
@@ -208,30 +210,35 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         }
     }
 
-    /// Whether no later tag can change the results: every query is done and
-    /// no saved element is waiting for its close tag.
+    /// Break once no later tag can change the results: every query is done
+    /// and no saved element is waiting for its close tag.
     #[inline]
-    fn finished(&self) -> bool {
-        self.can_finish && self.capture.idle() && self.matcher.finished()
+    fn stop_if_finished(&self) -> ControlFlow<()> {
+        let finished = self.can_finish && self.capture.idle() && self.matcher.finished();
+        if finished {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
     }
 
     /// Process one tag: the open or close tag of an element, or the end of a
-    /// raw-text element. Returns whether to continue.
+    /// raw-text element. Breaks once parsing is complete.
     #[inline(always)]
-    fn next_mode<const CAPTURE: bool>(&mut self, reader: &mut Reader<'html>) -> bool {
+    fn next_mode<const CAPTURE: bool>(&mut self, reader: &mut Reader<'html>) -> ControlFlow<()> {
         if let Some(close_tag) = self.raw_text_close {
             return self.next_after_raw_text::<CAPTURE>(reader, close_tag);
         }
         let Some(tag) = self.next_tag::<CAPTURE>(reader) else {
             self.close_all_at_eof::<CAPTURE>(reader);
-            return false;
+            return ControlFlow::Break(());
         };
-        let finished = match tag {
+        let tag_flow = match tag {
             TagEvent::Open(open) => match self.open_tag::<CAPTURE>(open, reader) {
-                Ok(finished) => finished,
+                Ok(tag_flow) => tag_flow,
                 Err(err) => {
                     self.record_parse_error(err);
-                    return false;
+                    return ControlFlow::Break(());
                 }
             },
             TagEvent::Complete(close) => {
@@ -243,7 +250,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
                 self.end_tag::<CAPTURE>(name, close.start, reader)
             }
         };
-        self.continue_after_tag::<CAPTURE>(finished, reader)
+        self.continue_after_tag::<CAPTURE>(tag_flow, reader)
     }
 
     /// The next open or close tag. Comments and declarations are skipped,
@@ -270,14 +277,14 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
     }
 
     /// Open an element: close the elements its tag implicitly closes, match
-    /// it, and start capturing the content of the matches it saves. Returns
-    /// whether parsing is finished.
+    /// it, and start capturing the content of the matches it saves. Breaks
+    /// once parsing is finished.
     #[inline(always)]
     fn open_tag<const CAPTURE: bool>(
         &mut self,
         open: OpenTagStart,
         reader: &mut Reader<'html>,
-    ) -> Result<bool, ParseError> {
+    ) -> Result<ControlFlow<()>, ParseError> {
         // SAFETY: the parser's own indexer found `open` in the reader's
         // source, which is borrowed for `'html` and so unchanged.
         let name = unsafe { open.name_unchecked(reader.source_str()) };
@@ -288,7 +295,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         self.element.set_name(name);
         self.capture
             .text_until::<CAPTURE>(reader, tag_start, self.element_depth, &mut self.out);
-        let mut finished = self.close_implied_by::<CAPTURE>(tag, tag_start, reader);
+        let implied_close = self.close_implied_by::<CAPTURE>(tag, tag_start, reader);
 
         let candidates = self.matcher.prepare(id, name);
         self.read_attributes::<CAPTURE>(candidates, &open, reader);
@@ -333,11 +340,15 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         if void {
             self.matcher.close();
         }
-        finished = finished || self.finished();
+        let flow = if implied_close.is_break() {
+            implied_close
+        } else {
+            self.stop_if_finished()
+        };
 
         self.element.clear();
         self.capture.text_from::<CAPTURE>(reader.get_position());
-        Ok(finished)
+        Ok(flow)
     }
 
     /// Parse the attributes that the prepared candidates, structural
@@ -428,20 +439,20 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
     }
 
     /// Handle an end tag that starts at `tag_start`; the reader is past it.
-    /// Returns whether parsing is finished.
+    /// Breaks once parsing is finished.
     #[inline(always)]
     fn end_tag<const CAPTURE: bool>(
         &mut self,
         name: &'html str,
         tag_start: usize,
         reader: &Reader<'html>,
-    ) -> bool {
+    ) -> ControlFlow<()> {
         self.capture
             .text_until::<CAPTURE>(reader, tag_start, self.element_depth, &mut self.out);
         self.capture.cancel_initial_newline::<CAPTURE>();
-        let finished = self.close_named::<CAPTURE>(name, tag_start, reader);
+        let flow = self.close_named::<CAPTURE>(name, tag_start, reader);
         self.capture.text_from::<CAPTURE>(reader.get_position());
-        finished
+        flow
     }
 
     /// Skip the raw text of a `script`, `style` or similar element to its
@@ -451,14 +462,14 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         &mut self,
         reader: &mut Reader<'html>,
         close_tag: &'static str,
-    ) -> bool {
+    ) -> ControlFlow<()> {
         let source = reader.source();
         let Some(close_position) =
             self.indexer
                 .find_raw_text_close(source, reader.get_position(), close_tag)
         else {
             self.close_all_at_eof::<CAPTURE>(reader);
-            return false;
+            return ControlFlow::Break(());
         };
         self.raw_text_close = None;
 
@@ -468,8 +479,8 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         reader.next_until(b'>');
         reader.skip();
 
-        let finished = self.end_tag::<CAPTURE>(&close_tag[2..], close_position, reader);
-        self.continue_after_tag::<CAPTURE>(finished, reader)
+        let tag_flow = self.end_tag::<CAPTURE>(&close_tag[2..], close_position, reader);
+        self.continue_after_tag::<CAPTURE>(tag_flow, reader)
     }
 
     /// Whether another tag should be processed. At the end of the input
@@ -478,23 +489,23 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
     #[inline(always)]
     fn continue_after_tag<const CAPTURE: bool>(
         &mut self,
-        finished: bool,
+        tag_flow: ControlFlow<()>,
         reader: &mut Reader<'html>,
-    ) -> bool {
-        if finished {
+    ) -> ControlFlow<()> {
+        if tag_flow.is_break() {
             crate::scah_trace!(
                 self.out.trace,
                 TraceEvent::EarlyExit {
                     reader_position: reader.get_position(),
                 }
             );
-            return false;
+            return ControlFlow::Break(());
         }
         if reader.eof() {
             self.close_all_at_eof::<CAPTURE>(reader);
-            return false;
+            return ControlFlow::Break(());
         }
-        true
+        ControlFlow::Continue(())
     }
 
     pub fn matches(self) -> Store<'html, 'query> {
@@ -557,7 +568,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
     }
 
     /// Close an element popped from the open-element stack, whose inner HTML
-    /// ends at `inner_html_end`. Returns whether parsing is finished.
+    /// ends at `inner_html_end`. Breaks once parsing is finished.
     #[inline(always)]
     fn close_element<const CAPTURE: bool>(
         &mut self,
@@ -565,7 +576,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         depth: DepthSize,
         inner_html_end: usize,
         reader: &Reader<'html>,
-    ) -> bool {
+    ) -> ControlFlow<()> {
         self.capture.close::<CAPTURE>(
             TextElementFlags::from_bits(element.payload()),
             depth,
@@ -578,19 +589,19 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         }
         self.element_depth = depth;
         self.matcher.close();
-        self.finished()
+        self.stop_if_finished()
     }
 
     /// Close the element an end tag names; the content of the elements it
-    /// closes ends at `inner_html_end`, where the end tag starts. Returns
-    /// whether parsing is finished.
+    /// closes ends at `inner_html_end`, where the end tag starts. Breaks once
+    /// parsing is finished.
     #[inline(always)]
     fn close_named<const CAPTURE: bool>(
         &mut self,
         name: &'html str,
         inner_html_end: usize,
         reader: &Reader<'html>,
-    ) -> bool {
+    ) -> ControlFlow<()> {
         crate::scah_trace!(
             self.out.trace,
             TraceEvent::CloseTag {
@@ -625,7 +636,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         id: TagId,
         inner_html_end: usize,
         reader: &Reader<'html>,
-    ) -> bool {
+    ) -> ControlFlow<()> {
         self.open_elements
             .close_by_end_tag_into(name, id, &mut self.temp_state.closing);
         self.close_popped::<CAPTURE>(
@@ -638,26 +649,28 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
 
     /// Close the elements that opening a `tag` closes implicitly, such as an
     /// open `p` before a `div`; their content ends at `inner_html_end`, where
-    /// the tag starts. Returns whether parsing is finished.
+    /// the tag starts. Breaks once parsing is finished.
     #[inline(always)]
     fn close_implied_by<const CAPTURE: bool>(
         &mut self,
         tag: TagFlags,
         inner_html_end: usize,
         reader: &Reader<'html>,
-    ) -> bool {
+    ) -> ControlFlow<()> {
         if !tag.can_trigger_implied_close() {
-            return false;
+            return ControlFlow::Continue(());
         }
         self.open_elements
             .prepare_for_open_into(tag, &mut self.temp_state.closing);
-        !self.temp_state.closing.is_empty()
-            && self.close_popped::<CAPTURE>(
-                inner_html_end,
-                reader,
-                ImpliedCloseReason::OpenTagRule,
-                None,
-            )
+        if self.temp_state.closing.is_empty() {
+            return ControlFlow::Continue(());
+        }
+        self.close_popped::<CAPTURE>(
+            inner_html_end,
+            reader,
+            ImpliedCloseReason::OpenTagRule,
+            None,
+        )
     }
 
     /// Close every element still open at the end of the input, so their
@@ -673,14 +686,16 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
             .text_until::<CAPTURE>(reader, source_end, self.element_depth, &mut self.out);
         self.open_elements
             .close_all_at_eof_into(&mut self.temp_state.closing);
-        self.close_popped::<CAPTURE>(source_end, reader, ImpliedCloseReason::EofDrain, None);
+        // Parsing stops at the end of the input, finished or not.
+        let _ =
+            self.close_popped::<CAPTURE>(source_end, reader, ImpliedCloseReason::EofDrain, None);
         self.eof_drained = true;
     }
 
     /// Close the elements in `temp_state.closing`, innermost first; their
     /// content ends at `inner_html_end`. Elements other than the one an end
-    /// tag names (`named`) are traced as implied closes. Returns whether
-    /// parsing is finished.
+    /// tag names (`named`) are traced as implied closes. Breaks once parsing
+    /// is finished, but only after closing every element.
     #[cfg_attr(not(scah_no_layout_hints), cold, inline(never))]
     fn close_popped<const CAPTURE: bool>(
         &mut self,
@@ -688,13 +703,13 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         reader: &Reader<'html>,
         reason: ImpliedCloseReason,
         named: Option<&'html str>,
-    ) -> bool {
+    ) -> ControlFlow<()> {
         // Only the trace reads `reason`; without the `trace` feature it compiles out.
         let _ = reason;
         let mut closing = std::mem::take(&mut self.temp_state.closing);
         let base_depth = self.open_elements.depth();
         let total = closing.len();
-        let mut finished = false;
+        let mut flow = ControlFlow::Continue(());
         for (index, element) in closing.drain(..).enumerate() {
             let depth = base_depth.saturating_add((total - index) as DepthSize);
             if named.is_none_or(|named| !element.name.eq_ignore_ascii_case(named)) {
@@ -707,11 +722,14 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
                     }
                 );
             }
-            finished =
-                self.close_element::<CAPTURE>(element, depth, inner_html_end, reader) || finished;
+            let element_flow =
+                self.close_element::<CAPTURE>(element, depth, inner_html_end, reader);
+            if element_flow.is_break() {
+                flow = element_flow;
+            }
         }
         self.temp_state.closing = closing;
-        finished
+        flow
     }
 }
 #[cfg(test)]
