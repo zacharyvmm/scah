@@ -297,8 +297,8 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
             .text_until::<CAPTURE>(reader, tag_start, self.element_depth, &mut self.out);
         let implied_close = self.close_implied_by::<CAPTURE>(tag, tag_start, reader);
 
-        let candidates = self.matcher.prepare(id, name);
-        self.read_attributes::<CAPTURE>(candidates, &open, reader);
+        let has_candidates = self.matcher.prepare(id, name);
+        self.read_attributes::<CAPTURE>(has_candidates, &open, reader);
         if let Some(close_tag) = tag.raw_text_close_tag() {
             self.raw_text_close = Some(close_tag);
         }
@@ -356,14 +356,14 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
     #[inline(always)]
     fn read_attributes<const CAPTURE: bool>(
         &mut self,
-        candidates: bool,
+        has_candidates: bool,
         open: &OpenTagStart,
         reader: &mut Reader<'html>,
     ) {
         let source = reader.source();
         let interest = &mut self.temp_state.attribute_interest;
         interest.clear();
-        if candidates {
+        if has_candidates {
             interest.add(self.matcher.attribute_mask());
         }
         if let Some(structural) = self.structural.as_ref() {

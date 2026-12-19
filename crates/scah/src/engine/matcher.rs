@@ -83,6 +83,15 @@ const PREV_SIBLING: usize = 2;
 const ANY_SIBLING: usize = 3;
 const FRAME_ROWS: usize = 4;
 
+/// What the `MATCHED` row of a new frame holds.
+#[derive(Clone, Copy)]
+enum FrameMatches {
+    /// The `SCRATCH` row, which the caller has just filled.
+    Scratch,
+    /// Nothing: the frame only holds its children's sibling state.
+    Empty,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FrameMeta {
     /// Depth of the element the frame belongs to; 0 for the document.
@@ -95,28 +104,28 @@ pub(super) struct FrameMeta {
 /// borrowed when reused. A type parameter rather than a `Cow`, so reading
 /// the program in the per-tag hot path never branches on ownership.
 pub(crate) trait ProgramRef<'q> {
-    fn program(&self) -> &Program<'q>;
+    fn get(&self) -> &Program<'q>;
 }
 
 impl<'q> ProgramRef<'q> for Program<'q> {
     #[inline(always)]
-    fn program(&self) -> &Program<'q> {
+    fn get(&self) -> &Program<'q> {
         self
     }
 }
 
 impl<'q> ProgramRef<'q> for &'q Program<'q> {
     #[inline(always)]
-    fn program(&self) -> &Program<'q> {
+    fn get(&self) -> &Program<'q> {
         self
     }
 }
 
 pub(crate) struct Matcher<'q, P: ProgramRef<'q>, const W: usize> {
-    store: P,
+    program: P,
     marker: std::marker::PhantomData<&'q ()>,
     words: usize,
-    siblings: bool,
+    has_siblings: bool,
     has_universal: bool,
     /// Open elements.
     depth: usize,
@@ -125,8 +134,9 @@ pub(crate) struct Matcher<'q, P: ProgramRef<'q>, const W: usize> {
     /// in the program.
     masks: Box<[u64]>,
     /// Which `First` root sections already saved their element.
-    roots_claimed: Box<[bool]>,
-    claimed_roots: usize,
+    #[cfg(debug_assertions)]
+    root_claimed: Box<[bool]>,
+    claimed_root_count: usize,
 
     // Stacks and scratch space start inline, so shallow documents and parses
     // that stop early do not allocate for them.
@@ -137,29 +147,29 @@ pub(crate) struct Matcher<'q, P: ProgramRef<'q>, const W: usize> {
 }
 
 impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
-    pub(crate) fn new(store: P) -> Self {
-        let program = store.program();
+    pub(crate) fn new(held_program: P) -> Self {
+        let program = held_program.get();
         let words = program.words();
         debug_assert!(W == 0 || W == words, "fixed width must match the program");
-        let section_count = program.section_count();
         let mut masks = vec![0_u64; MASK_ROWS * words];
         masks[LIVE * words..(LIVE + 1) * words].fill(u64::MAX);
 
         Self {
             words,
-            siblings: program.features().has_siblings,
+            has_siblings: program.features().has_siblings,
             has_universal: bits::any(program.mask(StepMask::Universal)),
             depth: 0,
             masks: masks.into_boxed_slice(),
-            roots_claimed: vec![false; section_count].into_boxed_slice(),
-            claimed_roots: 0,
+            #[cfg(debug_assertions)]
+            root_claimed: vec![false; program.section_count()].into_boxed_slice(),
+            claimed_root_count: 0,
             frames: smallvec![0; FRAME_ROWS * words],
             frame_meta: smallvec![FrameMeta {
                 depth: 0,
                 log_mark: 0,
             }],
             scopes: Scopes::new(program),
-            store,
+            program: held_program,
             marker: std::marker::PhantomData,
         }
     }
@@ -180,7 +190,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
     /// Word `word` of a program step mask, at the matcher's width.
     #[inline(always)]
     fn step_word(&self, mask: StepMask, word: usize) -> u64 {
-        self.store.program().mask_word(mask, word, self.words())
+        self.program.get().mask_word(mask, word, self.words())
     }
 
     /// Whether any candidate is in `mask`.
@@ -221,19 +231,17 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
         (self.frame_meta[top].depth as usize == depth).then_some(top)
     }
 
-    /// Push a frame for the element at `depth` whose matches are the
-    /// `SCRATCH` row (or nothing), inheriting from the innermost frame, which
-    /// is its nearest ancestor with a frame.
-    fn push_frame(&mut self, depth: usize, matched: bool) {
+    /// Push a frame for the element at `depth`, inheriting from the
+    /// innermost frame, which is its nearest ancestor with a frame.
+    fn push_frame(&mut self, depth: usize, matches: FrameMatches) {
         let words = self.words();
         let top = self.top();
         let base = self.frames.len();
         self.frames.resize(base + FRAME_ROWS * words, 0);
         for word in 0..words {
-            let own = if matched {
-                self.masks[SCRATCH * words + word]
-            } else {
-                0
+            let own = match matches {
+                FrameMatches::Scratch => self.masks[SCRATCH * words + word],
+                FrameMatches::Empty => 0,
             };
             self.frames[base + MATCHED * words + word] = own;
             self.frames[base + INHERITED * words + word] =
@@ -258,7 +266,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
     #[inline(always)]
     pub(crate) fn prepare(&mut self, tag: TagId, name: &str) -> bool {
         let words = self.words();
-        let named = self.store.program().tag_mask(tag, name);
+        let named = self.program.get().tag_mask(tag, name);
         if named.is_none() && !self.has_universal {
             self.masks[CANDIDATES * words..(CANDIDATES + 1) * words].fill(0);
             return false;
@@ -266,10 +274,10 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
 
         let parent = self.depth;
         let top = self.top();
-        let parent_frame = self.frame_meta[top].depth as usize == parent;
-        let siblings = self.siblings && parent_frame;
+        let parent_has_frame = self.frame_meta[top].depth as usize == parent;
+        let reads_siblings = self.has_siblings && parent_has_frame;
         let scoped = !self.scopes.is_empty();
-        let program = self.store.program();
+        let program = self.program.get();
         let mask = |mask: StepMask, word: usize| program.mask_word(mask, word, words);
         let frame = top * FRAME_ROWS * words;
 
@@ -285,12 +293,12 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
             if parent == 0 {
                 candidates |= mask(StepMask::RootEntryChild, word);
             }
-            if parent_frame {
+            if parent_has_frame {
                 let matched = self.frames[frame + MATCHED * words + word];
                 candidates |= ((matched << 1) | carry_matched) & mask(StepMask::ChildIn, word);
                 carry_matched = matched >> 63;
             }
-            if siblings {
+            if reads_siblings {
                 let prev = self.frames[frame + PREV_SIBLING * words + word];
                 let all = self.frames[frame + ANY_SIBLING * words + word];
                 candidates |= ((prev << 1) | carry_prev) & mask(StepMask::AdjacentIn, word);
@@ -302,9 +310,10 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
                 candidates |= self.scopes.entries(program, parent, word, words);
             }
             let names = named.map_or(0, |named| named[word]);
-            candidates &= self.masks[LIVE * words + word]
-                & (names | mask(StepMask::Universal, word))
-                & !(inherited & mask(StepMask::RedundantIfInherited, word));
+            let unclaimed = self.masks[LIVE * words + word];
+            let name_accepts = names | mask(StepMask::Universal, word);
+            let already_inherited = inherited & mask(StepMask::RedundantIfInherited, word);
+            candidates &= unclaimed & name_accepts & !already_inherited;
             self.masks[CANDIDATES * words + word] = candidates;
             any |= candidates;
         }
@@ -321,7 +330,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
             while pending != 0 {
                 let step = word * 64 + pending.trailing_zeros() as usize;
                 pending &= pending - 1;
-                mask = mask.union(self.store.program().step_interest(step));
+                mask = mask.union(self.program.get().step_interest(step));
             }
         }
         mask
@@ -353,7 +362,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
         if scoped {
             let words = self.words();
             self.scopes.anchor(
-                self.store.program(),
+                self.program.get(),
                 &mut self.masks[CANDIDATES * words..(CANDIDATES + 1) * words],
                 parent + 1,
                 &self.frame_meta,
@@ -376,7 +385,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
         }
         let push = needed != 0 || (scoped && read != 0);
         if push {
-            self.push_frame(self.depth, true);
+            self.push_frame(self.depth, FrameMatches::Scratch);
             if scoped {
                 self.scopes.inherit_current();
             }
@@ -398,16 +407,15 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
         'q: 'html,
     {
         let words = self.words();
-        let filter = self.store.program().mask(StepMask::Filter);
+        let program = self.program.get();
+        let filter = program.mask(StepMask::Filter);
         for word in 0..words {
             let mut pending = self.masks[CANDIDATES * words + word] & filter[word];
             while pending != 0 {
                 let bit = pending.trailing_zeros() as usize;
                 pending &= pending - 1;
                 let step = word * 64 + bit;
-                if !self
-                    .store
-                    .program()
+                if !program
                     .predicate(step)
                     .matches_named_element_with_context(element, structural)
                 {
@@ -415,11 +423,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
                     crate::scah_trace!(
                         out.trace,
                         crate::debug::TraceEvent::StepRejected {
-                            selector: self
-                                .store
-                                .program()
-                                .section(self.store.program().step_section(step))
-                                .source,
+                            selector: program.section(program.step_section(step)).source,
                             element: element.name,
                             depth: self.depth as u16,
                             step,
@@ -449,7 +453,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
             while pending != 0 {
                 let step = word * 64 + pending.trailing_zeros() as usize;
                 pending &= pending - 1;
-                let info = self.store.program().plan(step);
+                let info = self.program.get().plan(step);
                 // Alternatives of one section save the element once.
                 if last_section == Some(info.section) {
                     continue;
@@ -478,26 +482,27 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
         if info.kind == SelectionKind::First {
             self.claim_root(section);
         }
-        let spec = self.store.program().section(section);
+        let spec = self.program.get().section(section);
         let row = out.store.add_row(section.0, spec.save.attributes, element);
-        add_edge(out, None, row, (section, spec), element);
+        let document = None;
+        add_edge(out, document, row, section, spec, element);
         hits.push(save_hit(row, spec));
         if info.has_children {
             self.scopes
-                .push(self.store.program(), section, row, self.depth);
+                .push(self.program.get(), section, row, self.depth);
         }
     }
 
     #[inline(never)]
     fn claim_root(&mut self, section: SectionIndex) {
-        debug_assert!(!self.roots_claimed[section.index()]);
-        self.roots_claimed[section.index()] = true;
-        self.claimed_roots += 1;
+        #[cfg(debug_assertions)]
+        {
+            debug_assert!(!self.root_claimed[section.index()]);
+            self.root_claimed[section.index()] = true;
+        }
+        self.claimed_root_count += 1;
         let words = self.words();
-        let steps = self
-            .store
-            .program()
-            .section_mask(section, SectionMask::Steps);
+        let steps = self.program.get().section_mask(section, SectionMask::Steps);
         for word in 0..words {
             self.masks[LIVE * words + word] &= !steps[word];
         }
@@ -515,7 +520,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
     {
         let words = self.words();
         let section = info.section;
-        let program = self.store.program();
+        let program = self.program.get();
         let spec = program.section(section);
         let candidates = &self.masks[CANDIDATES * words..(CANDIDATES + 1) * words];
 
@@ -526,7 +531,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
                 let row = *row.get_or_insert_with(|| {
                     out.store.add_row(section.0, spec.save.attributes, element)
                 });
-                add_edge(out, Some(parent), row, (section, spec), element);
+                add_edge(out, Some(parent), row, section, spec, element);
             });
         let Some(row) = row else {
             return;
@@ -534,7 +539,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
         hits.push(save_hit(row, spec));
         if info.has_children {
             self.scopes
-                .push(self.store.program(), section, row, self.depth);
+                .push(self.program.get(), section, row, self.depth);
         }
     }
 
@@ -546,7 +551,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
         self.depth -= 1;
 
         if !self.scopes.is_empty() {
-            self.scopes.pop_at(self.store.program(), depth);
+            self.scopes.pop_at(self.program.get(), depth);
         }
 
         let Some(frame) = self.frame_at(depth) else {
@@ -554,7 +559,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
             self.clear_prev_sibling(depth - 1);
             return;
         };
-        if !self.siblings {
+        if !self.has_siblings {
             self.pop_frame();
             return;
         }
@@ -563,7 +568,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
 
     #[inline(always)]
     fn clear_prev_sibling(&mut self, parent_depth: usize) {
-        if self.siblings
+        if self.has_siblings
             && let Some(parent) = self.frame_at(parent_depth)
         {
             let row = self.frame_row(parent, PREV_SIBLING);
@@ -595,7 +600,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
         let parent = match self.frame_at(depth - 1) {
             Some(parent) => parent,
             None => {
-                self.push_frame(depth - 1, false);
+                self.push_frame(depth - 1, FrameMatches::Empty);
                 self.top()
             }
         };
@@ -612,12 +617,13 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
     /// claimed `First`, and every open scope's nested sections are claimed
     /// `First` sections too.
     pub(crate) fn finished(&self) -> bool {
-        if !self.store.program().features().all_roots_first
-            || self.claimed_roots != self.store.program().root_sections().len()
+        let program = self.program.get();
+        if !program.features().all_roots_first
+            || self.claimed_root_count != program.root_sections().len()
         {
             return false;
         }
-        self.scopes.finished(self.store.program())
+        self.scopes.finished(program)
     }
 }
 
@@ -704,29 +710,30 @@ fn save_hit(element_id: ElementId, spec: &scah_query_ir::QuerySection<'_>) -> Sa
     }
 }
 
-/// List `row` under `parent` (the document when `None`).
+/// List `row` under `parent` (the document when `None`). The section,
+/// its spec and the element only feed the trace.
 #[inline(always)]
+#[cfg_attr(not(any(feature = "trace", test)), allow(unused_variables))]
 fn add_edge<'html, 'q: 'html>(
     out: &mut Output<'html, 'q>,
     parent: Option<ElementId>,
     row: ElementId,
-    section: (SectionIndex, &'q scah_query_ir::QuerySection<'q>),
+    section: SectionIndex,
+    spec: &'q scah_query_ir::QuerySection<'q>,
     element: &XHtmlElement<'html>,
 ) {
     out.store.add_edge(parent, row);
-    let (_index, _spec) = section;
-    let _ = element;
     crate::scah_trace!(
         out.trace,
         crate::debug::TraceEvent::ElementSaved {
-            section: _index.index(),
-            selector: _spec.source,
+            section: section.index(),
+            selector: spec.source,
             element: element.name,
             element_id: row,
             parent_id: parent.unwrap_or_default(),
-            save_inner_html: _spec.save.inner_html,
-            save_raw_text: _spec.save.raw_text,
-            save_text: _spec.save.text,
+            save_inner_html: spec.save.inner_html,
+            save_raw_text: spec.save.raw_text,
+            save_text: spec.save.text,
         }
     );
 }
