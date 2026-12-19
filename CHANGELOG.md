@@ -86,6 +86,11 @@ breaking change). Rust code that reads results needs the changes in
   `|` and a leading `+` that selectors reject, and the `From` impls panicked
   on an invalid selector. Parse selectors with `Query::all`, `Query::first`,
   or `ElementPredicate::try_from`, which return an error. ([#188])
+- JavaScript `QueryBuilder.all`, `first`, and `then` return the builder they
+  were called on, as in Python, instead of a copy of it. After
+  `const b = a.all('y'); a.first('z')`, `b === a` and both hold `y` and `z`.
+  A `then` callback that returns something other than an array of
+  `QueryBuilder` now throws instead of reading the wrong object.
 
 ### Added
 

@@ -77,6 +77,10 @@ for (const product of store.get('article.product') ?? []) {
 | `builder.build()` | The finished `CompiledQuery`; throws for a selector scah can't evaluate |
 | `parse(html, queries)` | A `Store` with the results of every query, from one pass |
 
+`all`, `first`, and `then` change the builder and return it, so a builder kept
+from the middle of a chain sees the calls made after it. `then` copies each
+child it gets back as the child is when `fn` returns.
+
 Build a query once and reuse it with `parse` for as many documents as you
 like.
 

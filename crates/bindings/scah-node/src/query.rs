@@ -2,8 +2,10 @@ use ::scah::Save;
 use ::scah::lazy::{LazyQuery, LazyQueryBuilder};
 use ::scah_ffi::OwnedQuery;
 
-use napi::Result;
+use std::cell::RefCell;
+
 use napi::bindgen_prelude::*;
+use napi::{Env, Result, Status};
 use napi_derive::napi;
 
 /// What to keep for each match of a query. Every field is optional; by
@@ -45,48 +47,57 @@ fn save_or_none(save: Option<JsSave>) -> Save {
 /// then call `build`.
 #[napi(js_name = "QueryBuilder")]
 pub struct JsQueryBuilder {
-    builder: LazyQueryBuilder<String>,
+    // A `then` callback can call this builder's methods, or return it, while
+    // `then` is still running, so every method borrows the builder through
+    // `&self` and holds the cell only while it reads or writes it.
+    builder: RefCell<LazyQueryBuilder<String>>,
 }
 
 #[napi]
 impl JsQueryBuilder {
-    #[napi]
+    #[napi(ts_return_type = "QueryBuilder")]
     /// Add a child query that keeps every match of `selector` inside each
-    /// match of the last selector.
-    pub fn all(&mut self, selector: String, save: Option<JsSave>) -> JsQueryBuilder {
-        self.builder.all_mut(selector, save_or_none(save));
-
-        JsQueryBuilder {
-            builder: self.builder.clone(),
-        }
+    /// match of the last selector. Returns this builder.
+    pub fn all(&self, selector: String, save: Option<JsSave>) -> &Self {
+        self.builder
+            .borrow_mut()
+            .all_mut(selector, save_or_none(save));
+        self
     }
-    #[napi]
+
+    #[napi(ts_return_type = "QueryBuilder")]
     /// Add a child query that keeps the first match of `selector` inside each
-    /// match of the last selector.
-    pub fn first(&mut self, selector: String, save: Option<JsSave>) -> JsQueryBuilder {
-        self.builder.first_mut(selector, save_or_none(save));
-
-        JsQueryBuilder {
-            builder: self.builder.clone(),
-        }
+    /// match of the last selector. Returns this builder.
+    pub fn first(&self, selector: String, save: Option<JsSave>) -> &Self {
+        self.builder
+            .borrow_mut()
+            .first_mut(selector, save_or_none(save));
+        self
     }
 
-    #[napi(ts_args_type = "callback: (factory: QueryFactory) => Array<QueryBuilder>")]
+    #[napi(
+        ts_args_type = "callback: (factory: QueryFactory) => Array<QueryBuilder>",
+        ts_return_type = "QueryBuilder"
+    )]
     /// Add the child queries that `callback(factory)` returns. They match
     /// inside each match of the last selector; build them with `factory.all()`
-    /// and `factory.first()`.
+    /// and `factory.first()`. Each child is copied as it is when `callback`
+    /// returns, so returning this builder adds a copy of it. Returns this
+    /// builder.
     pub fn then(
-        &mut self,
-        callback: Function<JsQueryFactory, Vec<Reference<JsQueryBuilder>>>,
-    ) -> Result<JsQueryBuilder> {
+        &self,
+        env: Env,
+        callback: Function<JsQueryFactory, Vec<Unknown>>,
+    ) -> Result<&Self> {
         let factory = JsQueryFactory { _data: true };
-        let builders = callback.call(factory)?;
-        let children = builders.iter().map(|b| b.builder.clone());
-        self.builder.then_mut(|_| children);
-
-        Ok(JsQueryBuilder {
-            builder: self.builder.clone(),
-        })
+        let returned = callback.call(factory)?;
+        // Copy before borrowing `self` mutably: a child may be this builder.
+        let children = returned
+            .iter()
+            .map(|value| copy_child(&env, value))
+            .collect::<Result<Vec<_>>>()?;
+        self.builder.borrow_mut().then_mut(|_| children);
+        Ok(self)
     }
 
     #[napi(ts_return_type = "CompiledQuery")]
@@ -95,10 +106,33 @@ impl JsQueryBuilder {
     /// Throws if a selector is invalid or uses syntax scah cannot evaluate in
     /// one pass, such as `:has()` or `:last-child`.
     pub fn build(&self) -> Result<JsQuery> {
-        let query = OwnedQuery::build(self.builder.clone())
-            .map_err(|err| Error::from_reason(err.to_string()))?;
+        let builder = self.builder.borrow().clone();
+        let query =
+            OwnedQuery::build(builder).map_err(|err| Error::from_reason(err.to_string()))?;
         Ok(JsQuery { query })
     }
+}
+
+impl JsQueryBuilder {
+    fn new(builder: LazyQueryBuilder<String>) -> Self {
+        JsQueryBuilder {
+            builder: RefCell::new(builder),
+        }
+    }
+}
+
+fn copy_child(env: &Env, value: &Unknown) -> Result<LazyQueryBuilder<String>> {
+    if !JsQueryBuilder::instance_of(env, value)? {
+        return Err(Error::new(
+            Status::InvalidArg,
+            "a `then` callback must return an array of QueryBuilder",
+        ));
+    }
+    // SAFETY: `value` is an instance of the QueryBuilder class, so it wraps a
+    // `JsQueryBuilder`, unless its prototype was swapped onto another native
+    // object; napi-rs trusts every method's `this` the same way.
+    let child: ClassInstance<JsQueryBuilder> = unsafe { value.cast() }?;
+    Ok(child.builder.borrow().clone())
 }
 
 /// Builds child queries inside a `then` callback.
@@ -113,17 +147,13 @@ impl JsQueryFactory {
     #[napi]
     /// A child query that keeps every match of `selector`.
     pub fn all(&self, selector: String, save: Option<JsSave>) -> JsQueryBuilder {
-        JsQueryBuilder {
-            builder: LazyQuery::all(selector, save_or_none(save)),
-        }
+        JsQueryBuilder::new(LazyQuery::all(selector, save_or_none(save)))
     }
 
     #[napi]
     /// A child query that keeps the first match of `selector`.
     pub fn first(&self, selector: String, save: Option<JsSave>) -> JsQueryBuilder {
-        JsQueryBuilder {
-            builder: LazyQuery::first(selector, save_or_none(save)),
-        }
+        JsQueryBuilder::new(LazyQuery::first(selector, save_or_none(save)))
     }
 }
 
@@ -144,16 +174,12 @@ impl JsQueryStatic {
     #[napi]
     /// Start a query that keeps every element matching `selector`.
     pub fn all(selector: String, save: Option<JsSave>) -> JsQueryBuilder {
-        JsQueryBuilder {
-            builder: LazyQuery::all(selector, save_or_none(save)),
-        }
+        JsQueryBuilder::new(LazyQuery::all(selector, save_or_none(save)))
     }
 
     #[napi]
     /// Start a query that keeps the first element matching `selector`.
     pub fn first(selector: String, save: Option<JsSave>) -> JsQueryBuilder {
-        JsQueryBuilder {
-            builder: LazyQuery::first(selector, save_or_none(save)),
-        }
+        JsQueryBuilder::new(LazyQuery::first(selector, save_or_none(save)))
     }
 }
