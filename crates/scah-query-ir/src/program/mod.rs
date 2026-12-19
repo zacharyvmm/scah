@@ -181,8 +181,10 @@ pub struct StepPlan {
     pub lane_source: LaneSource,
     /// Position of the section in its parent's child list.
     pub child: u32,
+    /// The section is top-level: it has no parent section.
     pub root: bool,
-    pub first: bool,
+    /// Whether the section saves every match or only the first.
+    pub kind: SelectionKind,
     pub has_children: bool,
 }
 
@@ -720,6 +722,11 @@ mod tests {
         assert_eq!(ones(program.name_mask("Div").unwrap()), [0, 2]);
         assert_eq!(ones(program.name_mask("P").unwrap()), [1]);
         assert!(program.name_mask("span").is_none());
+    }
+
+    #[test]
+    fn step_plans_are_compact() {
+        assert_eq!(std::mem::size_of::<StepPlan>(), 16);
     }
 
     #[test]

@@ -144,7 +144,7 @@ impl Save {
 /// Using [`SelectionKind::First`] enables an early-exit optimisation:
 /// once the first match is found (and its content captured), the parser
 /// can skip the remaining document for that query branch.
-#[derive(PartialEq, Debug, Clone, Copy)]
+#[derive(PartialEq, Eq, Debug, Clone, Copy)]
 pub enum SelectionKind {
     /// Match every occurrence of the selector.
     All,

@@ -462,7 +462,7 @@ impl<'q> Tables<'q> {
             lane_source,
             child,
             root: info.parent.is_none(),
-            first: info.spec.kind == SelectionKind::First,
+            kind: info.spec.kind,
             has_children: !info.children.is_empty(),
         }
     }
