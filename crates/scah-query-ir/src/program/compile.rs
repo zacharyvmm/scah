@@ -1,9 +1,9 @@
 //! [`Program::compile`], as a sequence of passes over the program's tables.
 
 use super::{
-    AttributeMask, LaneSource, NO_NAME, Program, ProgramFeatures, SECTION_MASK_COUNT,
-    STEP_MASK_COUNT, SectionIndex, SectionInfo, SectionMask, StepInfo, StepMask, StepPlan, bits,
-    lowercase_packed, packed_name, structural_filters, visit_structural,
+    AttributeMask, ChildLinks, LaneSource, NO_LANE, NO_NAME, Program, ProgramFeatures,
+    SECTION_MASK_COUNT, STEP_MASK_COUNT, SectionIndex, SectionInfo, SectionMask, StepInfo,
+    StepMask, StepPlan, bits, lowercase_packed, packed_name, structural_filters, visit_structural,
 };
 use crate::query::compiler::{
     PredicateMetadata, QuerySection, QuerySectionId, QuerySpec, SelectionKind, Transition,
@@ -27,7 +27,7 @@ impl<'q> Program<'q> {
         tables.mark_read_steps();
         tables.link_sections();
         tables.mark_child_entries();
-        let names = TypeNames::index(&tables.transitions, &mut tables.masks, tables.layout);
+        let names = tables.add_type_names();
         tables.finish(names)
     }
 }
@@ -94,10 +94,7 @@ impl<'q> Tables<'q> {
             links: Vec::new(),
             roots_start: 0,
             claim_words: 1,
-            features: ProgramFeatures {
-                all_roots_first: true,
-                ..ProgramFeatures::default()
-            },
+            features: ProgramFeatures::default(),
         }
     }
 
@@ -121,19 +118,20 @@ impl<'q> Tables<'q> {
         self.transitions.extend(query.states());
         self.step_sections
             .resize(self.transitions.len(), SectionIndex(0));
-        for (local, section) in query.queries().iter().enumerate() {
-            let index = section_offset + local;
-            let parent = section
+        for (local, spec) in query.queries().iter().enumerate() {
+            let section = section_offset + local;
+            let parent = spec
                 .parent
                 .map(|parent| SectionIndex((section_offset + parent.index()) as u32));
-            self.add_section(index, section, parent);
+            let nested = parent.is_some();
+            self.add_section(section, spec, parent);
             let alternatives = query.selection_ranges(QuerySectionId(local));
             self.features.has_selector_lists |= alternatives.len() > 1;
             for alternative in alternatives {
                 let steps =
                     step_offset + alternative.start.index()..step_offset + alternative.end.index();
                 for step in steps.clone() {
-                    self.add_step(step, index, parent.is_some(), steps.clone(), section);
+                    self.add_step(step, section, nested, steps.clone(), spec);
                 }
             }
         }
@@ -141,30 +139,36 @@ impl<'q> Tables<'q> {
 
     /// Features that depend on every section.
     fn finish_features(&mut self) {
-        self.features.all_roots_first &= !self.roots.is_empty();
+        let mut roots = self
+            .sections
+            .iter()
+            .filter(|info| info.parent.is_none())
+            .peekable();
+        let has_roots = roots.peek().is_some();
+        let every_root_first = roots.all(|root| root.spec.kind == SelectionKind::First);
+        self.features.all_roots_first = has_roots && every_root_first;
         self.features.parses_attributes |= self.features.stores_attributes;
     }
 
     fn add_section(
         &mut self,
-        index: usize,
-        section: &'q QuerySection<'q>,
+        section: usize,
+        spec: &'q QuerySection<'q>,
         parent: Option<SectionIndex>,
     ) {
         self.sections.push(SectionInfo {
-            spec: section,
+            spec,
             parent,
-            children: (0, 0),
+            children: ChildLinks::default(),
         });
         if parent.is_none() {
-            self.roots.push(SectionIndex(index as u32));
-            self.features.all_roots_first &= section.kind == SelectionKind::First;
+            self.roots.push(SectionIndex(section as u32));
         } else {
             self.features.has_scoped_sections = true;
         }
-        self.features.text.raw_text |= section.save.raw_text;
-        self.features.text.text |= section.save.text;
-        self.features.stores_attributes |= section.save.attributes;
+        self.features.text.raw_text |= spec.save.raw_text;
+        self.features.text.text |= spec.save.text;
+        self.features.stores_attributes |= spec.save.attributes;
     }
 
     /// Mark `step`, one step of the alternative `alternative` of `section`.
@@ -179,45 +183,44 @@ impl<'q> Tables<'q> {
         self.step_sections[step] = SectionIndex(section as u32);
         self.set_section(section, SectionMask::Steps, step);
         let transition = self.transitions[step];
-        let incoming = if step == alternative.start {
+        let is_entry_step = step == alternative.start;
+        let is_save_step = step + 1 == alternative.end;
+        if is_entry_step {
             match (nested, &transition.guard) {
-                (false, Combinator::Descendant) => Some(StepMask::RootEntryDescendant),
-                (false, Combinator::Child) => Some(StepMask::RootEntryChild),
+                (false, Combinator::Descendant) => {
+                    self.set_step(StepMask::RootEntryDescendant, step);
+                }
+                (false, Combinator::Child) => self.set_step(StepMask::RootEntryChild, step),
                 (true, Combinator::Descendant) => {
                     self.set_section(section, SectionMask::EntryDescendant, step);
-                    None
                 }
                 (true, Combinator::Child) => {
                     self.set_section(section, SectionMask::EntryChild, step);
-                    None
                 }
                 // A first step relative to the document or a scope element
                 // has no earlier sibling, and `|` is not modeled: such steps
                 // never match.
-                _ => None,
+                _ => {}
             }
         } else {
             match &transition.guard {
-                Combinator::Descendant => Some(StepMask::DescendantIn),
-                Combinator::Child => Some(StepMask::ChildIn),
+                Combinator::Descendant => self.set_step(StepMask::DescendantIn, step),
+                Combinator::Child => self.set_step(StepMask::ChildIn, step),
                 Combinator::NextSibling => {
                     self.features.has_siblings = true;
-                    Some(StepMask::AdjacentIn)
+                    self.set_step(StepMask::AdjacentIn, step);
                 }
                 Combinator::SubsequentSibling => {
                     self.features.has_siblings = true;
-                    Some(StepMask::SiblingIn)
+                    self.set_step(StepMask::SiblingIn, step);
                 }
-                Combinator::Namespace => None,
+                Combinator::Namespace => {}
             }
-        };
-        if let Some(mask) = incoming {
-            self.set_step(mask, step);
         }
         if nested {
             self.set_step(StepMask::Scoped, step);
         }
-        if step + 1 == alternative.end {
+        if is_save_step {
             self.set_step(StepMask::Save, step);
             self.set_section(section, SectionMask::Save, step);
             if spec.save.attributes {
@@ -257,8 +260,7 @@ impl<'q> Tables<'q> {
         let masks = &mut self.masks;
         for word in 0..layout.words {
             let read_by = |masks: &[u64], mask: StepMask| {
-                let mask = &masks[layout.step_row(mask)];
-                (mask[word] >> 1) | (mask.get(word + 1).copied().unwrap_or(0) << 63)
+                bits::shifted_down_word(&masks[layout.step_row(mask)], word)
             };
             let child_read = read_by(masks, StepMask::ChildIn)
                 | read_by(masks, StepMask::AdjacentIn)
@@ -284,9 +286,11 @@ impl<'q> Tables<'q> {
                     self.links.push(SectionIndex(child as u32));
                 }
             }
-            self.sections[index].children = (start, self.links.len() as u32);
-            let children = (self.links.len() as u32 - start) as usize;
-            self.claim_words = self.claim_words.max(bits::words_for(children));
+            let end = self.links.len() as u32;
+            let children = ChildLinks { start, end };
+            self.sections[index].children = children;
+            let child_count = children.range().len();
+            self.claim_words = self.claim_words.max(bits::words_for(child_count));
         }
         self.roots_start = self.links.len();
         self.links.append(&mut self.roots);
@@ -296,8 +300,7 @@ impl<'q> Tables<'q> {
     fn mark_child_entries(&mut self) {
         let layout = self.layout;
         for (section, info) in self.sections.iter().enumerate() {
-            let (start, end) = info.children;
-            for &child in &self.links[start as usize..end as usize] {
+            for &child in &self.links[info.children.range()] {
                 for (entry, union) in [
                     (
                         SectionMask::EntryDescendant,
@@ -315,142 +318,12 @@ impl<'q> Tables<'q> {
         }
     }
 
-    /// Plan each step and assemble the program. Attribute names are added
-    /// after the type names, as the steps and filters ask for them.
-    fn finish(self, names: TypeNames<'q>) -> Program<'q> {
-        let TypeNames {
-            mut strings,
-            keys,
-            hashes_start,
-            lengths,
-            tags,
-        } = names;
+    /// Collect the type names of the steps, growing the mask arena by one
+    /// name mask per distinct name.
+    fn add_type_names(&mut self) -> TypeNames<'q> {
         let layout = self.layout;
-        let attributes_start = strings.len();
-        let mut lane_count = 0;
-        let steps = (0..self.transitions.len())
-            .map(|step| {
-                let transition = self.transitions[step];
-                let mut interest =
-                    attribute_mask(transition.metadata(), &mut strings, attributes_start);
-                if bits::contains(&self.masks[layout.step_row(StepMask::SaveAttributes)], step) {
-                    interest.flags |= AttributeMask::ALL;
-                }
-                let lane = self.lane(step, &mut lane_count);
-                StepInfo {
-                    transition,
-                    plan: self.plan(step, lane),
-                    interest,
-                }
-            })
-            .collect();
-        let filter_interest = structural_filters(&self.transitions)
-            .iter()
-            .flat_map(|filter| filter.as_slice())
-            .fold(AttributeMask::default(), |mask, predicate| {
-                mask.union(attribute_mask(
-                    &PredicateMetadata::compile(predicate),
-                    &mut strings,
-                    attributes_start,
-                ))
-            });
-
-        Program {
-            words: layout.words,
-            steps,
-            sections: self.sections.into_boxed_slice(),
-            links: self.links.into_boxed_slice(),
-            roots_start: self.roots_start,
-            masks: self.masks.into_boxed_slice(),
-            section_masks_start: layout.section_masks_start,
-            name_masks_start: layout.name_masks_start,
-            strings: strings.into_boxed_slice(),
-            attributes_start,
-            name_keys: keys.into_boxed_slice(),
-            hashes_start,
-            name_lengths: lengths,
-            tag_names: tags,
-            filter_interest,
-            lane_count,
-            claim_words: self.claim_words,
-            features: self.features,
-        }
-    }
-
-    /// The lane of `step` and where it comes from: nested-section steps get
-    /// the next lane, root-section steps none.
-    fn lane(&self, step: usize, lane_count: &mut usize) -> (u32, LaneSource) {
-        let section = self.step_sections[step];
-        if self.sections[section.index()].parent.is_none() {
-            return (u32::MAX, LaneSource::Never);
-        }
-        let layout = self.layout;
-        let in_step_mask =
-            |mask: StepMask| bits::contains(&self.masks[layout.step_row(mask)], step);
-        let in_section_mask = |mask: SectionMask| {
-            bits::contains(&self.masks[layout.section_row(section.index(), mask)], step)
-        };
-        let source = if in_section_mask(SectionMask::EntryDescendant) {
-            LaneSource::EntryDescendant
-        } else if in_section_mask(SectionMask::EntryChild) {
-            LaneSource::EntryChild
-        } else if in_step_mask(StepMask::DescendantIn) {
-            LaneSource::Descendant
-        } else if in_step_mask(StepMask::ChildIn) {
-            LaneSource::Child
-        } else if in_step_mask(StepMask::AdjacentIn) {
-            LaneSource::Adjacent
-        } else if in_step_mask(StepMask::SiblingIn) {
-            LaneSource::Sibling
-        } else {
-            LaneSource::Never
-        };
-        *lane_count += 1;
-        (*lane_count as u32 - 1, source)
-    }
-
-    fn plan(&self, step: usize, (lane, lane_source): (u32, LaneSource)) -> StepPlan {
-        let section = self.step_sections[step];
-        let info = &self.sections[section.index()];
-        let child = info.parent.map_or(0, |parent| {
-            let (start, end) = self.sections[parent.index()].children;
-            self.links[start as usize..end as usize]
-                .iter()
-                .position(|&child| child == section)
-                .expect("nested section is a child of its parent") as u32
-        });
-        StepPlan {
-            section,
-            lane,
-            lane_source,
-            child,
-            root: info.parent.is_none(),
-            first: info.spec.kind == SelectionKind::First,
-            has_children: info.children.0 != info.children.1,
-        }
-    }
-}
-
-/// Type-selector names, and how to find a tag's entry among them.
-struct TypeNames<'q> {
-    /// Distinct names, compared ASCII case-insensitively.
-    strings: Vec<&'q str>,
-    /// Packed keys of short names, sorted, then hashes of long ones; each
-    /// with its index into `strings`.
-    keys: Vec<(u64, u32)>,
-    hashes_start: usize,
-    /// Bit `n` is set when some name is `n` bytes long.
-    lengths: u64,
-    /// Entry of each known tag, or [`NO_NAME`].
-    tags: [u32; TagId::COUNT],
-}
-
-impl<'q> TypeNames<'q> {
-    /// Collect the type names of `transitions`, appending one step mask per
-    /// name to `masks`.
-    fn index(transitions: &[&'q Transition<'q>], masks: &mut Vec<u64>, layout: Layout) -> Self {
         let mut strings: Vec<&'q str> = Vec::new();
-        for (step, transition) in transitions.iter().enumerate() {
+        for (step, transition) in self.transitions.iter().enumerate() {
             let Some(name) = transition.predicate().name else {
                 continue;
             };
@@ -461,11 +334,11 @@ impl<'q> TypeNames<'q> {
                 Some(entry) => entry,
                 None => {
                     strings.push(name);
-                    masks.resize(masks.len() + layout.words, 0);
+                    self.masks.resize(self.masks.len() + layout.words, 0);
                     strings.len() - 1
                 }
             };
-            bits::set(&mut masks[layout.name_row(entry)], step);
+            bits::set(&mut self.masks[layout.name_row(entry)], step);
         }
 
         let mut keys = Vec::new();
@@ -490,7 +363,7 @@ impl<'q> TypeNames<'q> {
                 tags[tag.index()] = entry as u32;
             }
         }
-        Self {
+        TypeNames {
             strings,
             keys,
             hashes_start,
@@ -498,6 +371,145 @@ impl<'q> TypeNames<'q> {
             tags,
         }
     }
+
+    /// Plan each step and assemble the program. Attribute names are added
+    /// after the type names, as the steps and then the filters ask for them.
+    fn finish(self, names: TypeNames<'q>) -> Program<'q> {
+        let TypeNames {
+            mut strings,
+            keys,
+            hashes_start,
+            lengths,
+            tags,
+        } = names;
+        let layout = self.layout;
+        let attributes_start = strings.len();
+        let mut lane_count = 0;
+        let mut steps = Vec::with_capacity(self.transitions.len());
+        for (step, &transition) in self.transitions.iter().enumerate() {
+            let mut interest =
+                attribute_mask(transition.metadata(), &mut strings, attributes_start);
+            if bits::contains(&self.masks[layout.step_row(StepMask::SaveAttributes)], step) {
+                interest.flags |= AttributeMask::ALL;
+            }
+            let lane = if self.is_scoped(step) {
+                let lane = lane_count as u32;
+                lane_count += 1;
+                lane
+            } else {
+                NO_LANE
+            };
+            let lane_source = self.lane_source(step);
+            steps.push(StepInfo {
+                transition,
+                plan: self.plan(step, lane, lane_source),
+                interest,
+            });
+        }
+
+        let mut filter_interest = AttributeMask::default();
+        for filter in structural_filters(&self.transitions) {
+            for predicate in filter.as_slice() {
+                let metadata = PredicateMetadata::compile(predicate);
+                let interest = attribute_mask(&metadata, &mut strings, attributes_start);
+                filter_interest = filter_interest.union(interest);
+            }
+        }
+
+        Program {
+            words: layout.words,
+            steps: steps.into_boxed_slice(),
+            sections: self.sections.into_boxed_slice(),
+            links: self.links.into_boxed_slice(),
+            roots_start: self.roots_start,
+            masks: self.masks.into_boxed_slice(),
+            section_masks_start: layout.section_masks_start,
+            name_masks_start: layout.name_masks_start,
+            strings: strings.into_boxed_slice(),
+            attributes_start,
+            name_keys: keys.into_boxed_slice(),
+            hashes_start,
+            name_lengths: lengths,
+            tag_names: tags,
+            filter_interest,
+            lane_count,
+            claim_words: self.claim_words,
+            features: self.features,
+        }
+    }
+
+    /// Whether `step` belongs to a nested section, and so has a lane.
+    fn is_scoped(&self, step: usize) -> bool {
+        let section = self.step_sections[step];
+        self.sections[section.index()].parent.is_some()
+    }
+
+    /// Where the lane of `step` comes from; root-section steps have none.
+    fn lane_source(&self, step: usize) -> LaneSource {
+        if !self.is_scoped(step) {
+            return LaneSource::Never;
+        }
+        let section = self.step_sections[step];
+        let layout = self.layout;
+        let in_step_mask =
+            |mask: StepMask| bits::contains(&self.masks[layout.step_row(mask)], step);
+        let in_section_mask = |mask: SectionMask| {
+            bits::contains(&self.masks[layout.section_row(section.index(), mask)], step)
+        };
+        if in_section_mask(SectionMask::EntryDescendant) {
+            LaneSource::EntryDescendant
+        } else if in_section_mask(SectionMask::EntryChild) {
+            LaneSource::EntryChild
+        } else if in_step_mask(StepMask::DescendantIn) {
+            LaneSource::Descendant
+        } else if in_step_mask(StepMask::ChildIn) {
+            LaneSource::Child
+        } else if in_step_mask(StepMask::AdjacentIn) {
+            LaneSource::Adjacent
+        } else if in_step_mask(StepMask::SiblingIn) {
+            LaneSource::Sibling
+        } else {
+            LaneSource::Never
+        }
+    }
+
+    fn children(&self, section: SectionIndex) -> &[SectionIndex] {
+        &self.links[self.sections[section.index()].children.range()]
+    }
+
+    fn plan(&self, step: usize, lane: u32, lane_source: LaneSource) -> StepPlan {
+        let section = self.step_sections[step];
+        let info = &self.sections[section.index()];
+        let child = info.parent.map_or(0, |parent| {
+            self.children(parent)
+                .iter()
+                .position(|&child| child == section)
+                .expect("nested section is a child of its parent") as u32
+        });
+        StepPlan {
+            section,
+            lane,
+            lane_source,
+            child,
+            root: info.parent.is_none(),
+            first: info.spec.kind == SelectionKind::First,
+            has_children: !info.children.is_empty(),
+        }
+    }
+}
+
+/// Type-selector names, and how to find a tag's entry among them.
+struct TypeNames<'q> {
+    /// Distinct names, compared ASCII case-insensitively.
+    strings: Vec<&'q str>,
+    /// Packed keys of short names, sorted, then hashes of long ones; each
+    /// with its index into `strings`.
+    keys: Vec<(u64, u32)>,
+    hashes_start: usize,
+    /// Bit `n` is set when some name is `n` bytes long.
+    lengths: u64,
+    /// Entry of each known tag, or [`NO_NAME`].
+    tags: [u32; TagId::COUNT],
 }
 
 /// Map predicate metadata onto the attribute names at `strings[start..]`,
@@ -525,7 +537,8 @@ fn attribute_mask<'q>(
                 strings.len() - start - 1
             }
         };
-        if index < 64 {
+        let fits_in_keys = index < 64;
+        if fits_in_keys {
             mask.keys |= 1 << index;
         } else {
             mask.flags |= AttributeMask::ALL;

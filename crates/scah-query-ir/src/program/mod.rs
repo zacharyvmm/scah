@@ -29,9 +29,13 @@ use crate::query::selector::{
     ElementPredicate, LocalLogicalPredicate, LocalSelectorList, StructuralPredicate,
 };
 use scah_html::{AttributeMask, TagId};
+use std::ops::Range;
 
 /// Marks a known tag that no type selector names.
 const NO_NAME: u32 = u32::MAX;
+
+/// The [`StepPlan::lane`] of a root-section step, which has no lane.
+pub const NO_LANE: u32 = u32::MAX;
 
 /// A step-wide mask stored once per program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +121,7 @@ pub enum LaneSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepPlan {
     pub section: SectionIndex,
-    /// Lane index among scoped steps; `u32::MAX` for root-section steps.
+    /// Lane index among scoped steps; [`NO_LANE`] for root-section steps.
     pub lane: u32,
     pub lane_source: LaneSource,
     /// Position of the section in its parent's child list.
@@ -176,8 +180,26 @@ struct StepInfo<'q> {
 struct SectionInfo<'q> {
     spec: &'q QuerySection<'q>,
     parent: Option<SectionIndex>,
-    /// Range of this section's children in `Program::links`.
-    children: (u32, u32),
+    children: ChildLinks,
+}
+
+/// Range of a section's children in `Program::links`.
+#[derive(Debug, Clone, Copy, Default)]
+struct ChildLinks {
+    start: u32,
+    end: u32,
+}
+
+impl ChildLinks {
+    #[inline(always)]
+    fn range(self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+
+    #[inline(always)]
+    fn is_empty(self) -> bool {
+        self.start == self.end
+    }
 }
 
 /// Every query of one parse, compiled into flat step and section tables.
@@ -419,14 +441,12 @@ impl<'q> Program<'q> {
     /// Sections nested directly under `section`, in declaration order.
     #[inline(always)]
     pub fn children(&self, section: SectionIndex) -> &[SectionIndex] {
-        let (start, end) = self.sections[section.index()].children;
-        &self.links[start as usize..end as usize]
+        &self.links[self.sections[section.index()].children.range()]
     }
 
     #[inline(always)]
     pub fn has_children(&self, section: SectionIndex) -> bool {
-        let (start, end) = self.sections[section.index()].children;
-        start != end
+        !self.sections[section.index()].children.is_empty()
     }
 
     #[inline(always)]
