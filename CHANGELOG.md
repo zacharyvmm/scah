@@ -194,6 +194,7 @@ breaking change). Rust code that reads results needs the changes in
   is a `dict[str, str | None]`. In TypeScript, `Element.attributes` and
   `JsonElement.attributes` are `Record<string, string | null>` instead of
   `object`. A valueless attribute such as `disabled` reads as `None`/`null`.
+  ([#190])
 
 ### Deprecated
 
@@ -454,3 +455,4 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#187]: https://github.com/zacharyvmm/scah/pull/187
 [#188]: https://github.com/zacharyvmm/scah/pull/188
 [#189]: https://github.com/zacharyvmm/scah/pull/189
+[#190]: https://github.com/zacharyvmm/scah/pull/190
