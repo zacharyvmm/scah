@@ -23,7 +23,7 @@ public final class Query implements AutoCloseable {
 
     /** Start a query whose first section matches every element selected by {@code selector}. */
     public static QueryBuilder all(String selector, Save save) {
-        return QueryBuilder.start(false, selector, save);
+        return QueryBuilder.start(Selection.ALL, selector, save);
     }
 
     /**
@@ -31,7 +31,7 @@ public final class Query implements AutoCloseable {
      * selector}, which lets parsing stop early.
      */
     public static QueryBuilder first(String selector, Save save) {
-        return QueryBuilder.start(true, selector, save);
+        return QueryBuilder.start(Selection.FIRST, selector, save);
     }
 
     /** Free the compiled query. Stores parsed with it stay valid. Closing twice does nothing. */

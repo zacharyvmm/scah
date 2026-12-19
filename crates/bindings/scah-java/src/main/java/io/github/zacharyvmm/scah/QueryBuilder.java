@@ -19,8 +19,8 @@ public final class QueryBuilder {
         this.steps = steps;
     }
 
-    static QueryBuilder start(boolean first, String selector, Save save) {
-        return new QueryBuilder(new Step[] {Step.section(first, selector, save)});
+    static QueryBuilder start(Selection selection, String selector, Save save) {
+        return new QueryBuilder(new Step[] {Step.section(selection, selector, save)});
     }
 
     /**
@@ -28,7 +28,7 @@ public final class QueryBuilder {
      * of the last section.
      */
     public QueryBuilder all(String selector, Save save) {
-        return append(Step.section(false, selector, save));
+        return append(Step.section(Selection.ALL, selector, save));
     }
 
     /**
@@ -36,7 +36,7 @@ public final class QueryBuilder {
      * each match of the last section.
      */
     public QueryBuilder first(String selector, Save save) {
-        return append(Step.section(true, selector, save));
+        return append(Step.section(Selection.FIRST, selector, save));
     }
 
     /**
@@ -80,14 +80,14 @@ public final class QueryBuilder {
     /** Replay the steps into a native builder, which the caller frees. */
     private long toNative(Backend backend) {
         Step head = steps[0];
-        long builder = backend.builderNew(head.first, head.selector, head.save);
+        long builder = backend.builderNew(head.selection, head.selector, head.save);
         try {
             for (int i = 1; i < steps.length; i++) {
                 Step step = steps[i];
                 if (step.children != null) {
                     then(backend, builder, step.children);
                 } else {
-                    backend.builderAppend(builder, step.first, step.selector, step.save);
+                    backend.builderAppend(builder, step.selection, step.selector, step.save);
                 }
             }
             return builder;
@@ -114,28 +114,28 @@ public final class QueryBuilder {
 
     /** A section to append, or children to nest under the last section. */
     private static final class Step {
-        final boolean first;
+        final Selection selection;
         final String selector;
         final Save save;
         final QueryBuilder[] children;
 
-        private Step(boolean first, String selector, Save save, QueryBuilder[] children) {
-            this.first = first;
+        private Step(Selection selection, String selector, Save save, QueryBuilder[] children) {
+            this.selection = selection;
             this.selector = selector;
             this.save = save;
             this.children = children;
         }
 
-        static Step section(boolean first, String selector, Save save) {
+        static Step section(Selection selection, String selector, Save save) {
             return new Step(
-                    first,
+                    selection,
                     Objects.requireNonNull(selector, "selector"),
                     Objects.requireNonNull(save, "save"),
                     null);
         }
 
         static Step children(QueryBuilder[] children) {
-            return new Step(false, null, null, children);
+            return new Step(null, null, null, children);
         }
     }
 }

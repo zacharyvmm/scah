@@ -46,6 +46,13 @@ final class PanamaBackend implements Backend {
             JAVA_BOOLEAN.withName("text"),
             JAVA_BOOLEAN.withName("attributes"));
 
+    private static final long VIEW_LEN = offset(STRING_VIEW, "len");
+    private static final long OPTIONAL_VALUE = offset(OPTIONAL_VIEW, "value");
+    private static final long SAVE_INNER_HTML = offset(SAVE, "inner_html");
+    private static final long SAVE_RAW_TEXT = offset(SAVE, "raw_text");
+    private static final long SAVE_TEXT = offset(SAVE, "text");
+    private static final long SAVE_ATTRIBUTES = offset(SAVE, "attributes");
+
     /** The C ABI version these declarations match. */
     private static final int ABI_VERSION = 1;
 
@@ -156,11 +163,11 @@ final class PanamaBackend implements Backend {
     }
 
     @Override
-    public long builderNew(boolean first, String selector, Save save) {
+    public long builderNew(Selection selection, String selector, Save save) {
         Scratch s = scratch.get();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment view = s.view(arena, selector);
-            MethodHandle handle = first ? builderNewFirst : builderNewAll;
+            MethodHandle handle = selection == Selection.FIRST ? builderNewFirst : builderNewAll;
             check((int) handle.invokeExact(view, s.save(save), s.out, s.error));
             return s.out.get(ADDRESS, 0).address();
         } catch (Throwable e) {
@@ -169,11 +176,11 @@ final class PanamaBackend implements Backend {
     }
 
     @Override
-    public void builderAppend(long builder, boolean first, String selector, Save save) {
+    public void builderAppend(long builder, Selection selection, String selector, Save save) {
         Scratch s = scratch.get();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment view = s.view(arena, selector);
-            MethodHandle handle = first ? builderFirst : builderAll;
+            MethodHandle handle = selection == Selection.FIRST ? builderFirst : builderAll;
             check((int) handle.invokeExact(MemorySegment.ofAddress(builder), view, s.save(save), s.error));
         } catch (Throwable e) {
             throw rethrow(e);
@@ -225,7 +232,8 @@ final class PanamaBackend implements Backend {
     public long htmlNew(long capacity) {
         Scratch s = scratch.get();
         try {
-            check((int) htmlNew.invokeExact(capacity, false, s.out, s.error));
+            boolean rejectLoneSurrogates = false;
+            check((int) htmlNew.invokeExact(capacity, rejectLoneSurrogates, s.out, s.error));
             return s.out.get(ADDRESS, 0).address();
         } catch (Throwable e) {
             throw rethrow(e);
@@ -286,7 +294,7 @@ final class PanamaBackend implements Backend {
             MemorySegment.copy(html, 0, bytes, JAVA_BYTE, 0, html.length);
             MemorySegment view = arena.allocate(STRING_VIEW);
             view.set(ADDRESS, 0, bytes);
-            view.set(JAVA_LONG, 8, html.length);
+            view.set(JAVA_LONG, VIEW_LEN, html.length);
             MemorySegment list = arena.allocateFrom(JAVA_LONG, queries);
             check((int) parse.invokeExact(view, list, (long) queries.length, s.out, s.error));
             return s.out.get(ADDRESS, 0).address();
@@ -419,7 +427,7 @@ final class PanamaBackend implements Backend {
 
     /** Decode the {@code ScahStringView} at {@code offset}. */
     private static String decode(MemorySegment segment, long offset) {
-        long length = segment.get(JAVA_LONG, offset + 8);
+        long length = segment.get(JAVA_LONG, offset + VIEW_LEN);
         if (length == 0) {
             return "";
         }
@@ -429,7 +437,7 @@ final class PanamaBackend implements Backend {
 
     /** Decode the {@code ScahOptionalStringView} at {@code offset}, or null when it is missing. */
     private static String decodeOptional(MemorySegment segment, long offset) {
-        return segment.get(JAVA_BOOLEAN, offset) ? decode(segment, offset + 8) : null;
+        return segment.get(JAVA_BOOLEAN, offset) ? decode(segment, offset + OPTIONAL_VALUE) : null;
     }
 
     /** Throw the error a failed call left in the scratch area, freeing it. */
@@ -449,6 +457,10 @@ final class PanamaBackend implements Backend {
         throw new ScahException(status, message);
     }
 
+    private static long offset(MemoryLayout layout, String member) {
+        return layout.byteOffset(MemoryLayout.PathElement.groupElement(member));
+    }
+
     private static RuntimeException rethrow(Throwable e) {
         if (e instanceof RuntimeException runtime) {
             throw runtime;
@@ -464,7 +476,8 @@ final class PanamaBackend implements Backend {
         /** Strings up to this many UTF-8 bytes are copied into the scratch area. */
         static final int INLINE_STRING = 256;
 
-        static final long KEY_OFFSET = 32;
+        /** Past the largest value written at 0, an optional string view. */
+        static final long KEY_OFFSET = OPTIONAL_VIEW.byteSize();
 
         // Freed by the garbage collector once its thread's scratch is unreachable.
         private final Arena arena = Arena.ofAuto();
@@ -481,15 +494,15 @@ final class PanamaBackend implements Backend {
             MemorySegment data = bytes.length <= INLINE_STRING ? text : overflow.allocate(bytes.length);
             MemorySegment.copy(bytes, 0, data, JAVA_BYTE, 0, bytes.length);
             view.set(ADDRESS, 0, data);
-            view.set(JAVA_LONG, 8, bytes.length);
+            view.set(JAVA_LONG, VIEW_LEN, bytes.length);
             return view;
         }
 
         MemorySegment save(Save value) {
-            save.set(JAVA_BOOLEAN, 0, value.innerHtml());
-            save.set(JAVA_BOOLEAN, 1, value.rawText());
-            save.set(JAVA_BOOLEAN, 2, value.text());
-            save.set(JAVA_BOOLEAN, 3, value.attributes());
+            save.set(JAVA_BOOLEAN, SAVE_INNER_HTML, value.innerHtml());
+            save.set(JAVA_BOOLEAN, SAVE_RAW_TEXT, value.rawText());
+            save.set(JAVA_BOOLEAN, SAVE_TEXT, value.text());
+            save.set(JAVA_BOOLEAN, SAVE_ATTRIBUTES, value.attributes());
             return save;
         }
     }
