@@ -77,6 +77,9 @@ breaking change). Rust code that reads results needs the changes in
   returns the buffer of each value, which for attributes may be the new
   `Buffer::Attributes`, and `Field::buffer` is removed. The HTML entity
   decoder and its generated table move from `scah` to `scah-html`. ([#138], [#152])
+- `XHtmlParser::trace_parse_started` is no longer public. It was an internal
+  hook of `parse`; `scah::debug::parse_traced` still records the
+  `ParseStarted` event.
 - `StepPlan::first: bool` is replaced by `StepPlan::kind: SelectionKind`, so
   `plan.first` becomes `plan.kind == SelectionKind::First`. The unused
   `Program::transition`, `Program::has_children` (use `StepPlan::has_children`),
