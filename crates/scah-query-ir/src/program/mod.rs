@@ -313,11 +313,6 @@ impl<'q> Program<'q> {
     }
 
     #[inline(always)]
-    pub fn step_count(&self) -> usize {
-        self.steps.len()
-    }
-
-    #[inline(always)]
     pub fn features(&self) -> &ProgramFeatures {
         &self.features
     }
@@ -443,11 +438,6 @@ impl<'q> Program<'q> {
     }
 
     #[inline(always)]
-    pub fn transition(&self, step: usize) -> &'q Transition<'q> {
-        self.steps[step].transition
-    }
-
-    #[inline(always)]
     pub fn predicate(&self, step: usize) -> &'q ElementPredicate<'q> {
         self.steps[step].transition.predicate()
     }
@@ -504,11 +494,6 @@ impl<'q> Program<'q> {
     #[inline(always)]
     pub fn children(&self, section: SectionIndex) -> &[SectionIndex] {
         &self.links[self.sections[section.index()].children.range()]
-    }
-
-    #[inline(always)]
-    pub fn has_children(&self, section: SectionIndex) -> bool {
-        !self.sections[section.index()].children.is_empty()
     }
 
     #[inline(always)]
@@ -643,7 +628,7 @@ mod tests {
         ];
         let program = Program::compile(&queries);
 
-        assert_eq!(program.step_count(), 4);
+        assert_eq!(program.steps.len(), 4);
         assert_eq!(program.section_count(), 3);
         assert_eq!(ones(program.mask(StepMask::RootEntryDescendant)), [0, 2]);
         assert_eq!(ones(program.mask(StepMask::ChildIn)), [1]);
@@ -725,11 +710,6 @@ mod tests {
     }
 
     #[test]
-    fn step_plans_are_compact() {
-        assert_eq!(std::mem::size_of::<StepPlan>(), 16);
-    }
-
-    #[test]
     fn name_lookup_handles_long_names_and_large_tables() {
         let selector = "a, b, i, p, ul, li, em, td, tr, th, section, blockquote, custom-element";
         let queries = [Query::all(selector, Save::none()).unwrap().build()];
@@ -751,6 +731,11 @@ mod tests {
             std::mem::size_of::<NameKey>(),
             std::mem::size_of::<(u64, u32)>()
         );
+    }
+
+    #[test]
+    fn step_plans_are_compact() {
+        assert_eq!(std::mem::size_of::<StepPlan>(), 16);
     }
 
     #[test]
@@ -884,7 +869,7 @@ mod attribute_interest_tests {
             Box::leak(Box::new([Query::all(selector, save).unwrap().build()]));
         let program = Box::leak(Box::new(Program::compile(queries)));
         let mut interest = AttributeInterest::new(program.attribute_names());
-        for step in 0..program.step_count() {
+        for step in 0..program.steps.len() {
             interest.add(program.step_interest(step));
         }
         interest
