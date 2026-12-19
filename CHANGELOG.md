@@ -85,6 +85,9 @@ breaking change). Rust code that reads results needs the changes in
 - `LazyQueryBuilder::to_query`, which panicked on an invalid selector, is
   removed. Call `try_to_query`, whose safety contract is now documented.
   ([#163])
+- `Reader::peek_at`, `Reader::next_while`, `Reader::match_ignore_case`,
+  `Reader::preceding_bytes_eq`, and `XHtmlElement::is_self_closing` are
+  removed. Nothing in scah used them.
 - `Combinator::try_from(&mut Reader)` and the `From<&mut Reader>` impls for
   `ElementPredicate` and `AttributeSelection` are removed. Only tests called
   them: `Combinator::try_from` read combinators by its own rules, accepting
