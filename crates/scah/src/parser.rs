@@ -97,18 +97,15 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         } else {
             IndexingMode::Adaptive
         });
+        // The text tapes grow with the text the queries save, which is
+        // usually a small part of the input, so they reserve nothing upfront.
         let options = CapacityOptions {
-            reserve_raw_text: requirements.raw_text,
-            reserve_text: requirements.text,
+            reserve_raw_text: false,
+            reserve_text: false,
             ..CapacityOptions::default()
         };
         let store = capacity.map_or_else(StoreBuilder::default, |capacity| {
-            StoreBuilder::with_capacity_requirements(
-                capacity,
-                options,
-                features.stores_attributes,
-                false,
-            )
+            StoreBuilder::with_capacity_requirements(capacity, options, features.stores_attributes)
         });
         // The trace reserves an event per reserved row, up to a limit.
         let trace_capacity = capacity.map_or(0, |capacity| {
