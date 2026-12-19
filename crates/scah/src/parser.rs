@@ -20,7 +20,7 @@ use crate::debug::ImpliedCloseReason;
 #[cfg(any(feature = "trace", test))]
 use crate::debug::{TraceEvent, TraceStore};
 use crate::engine::matcher::{AnyMatcher, SaveHit};
-use crate::engine::structural::StructuralState;
+use crate::engine::structural::{Children, StructuralState};
 use crate::output::Output;
 use crate::{CapacityOptions, Program, QuerySpec, Store};
 use scah_html::{
@@ -309,10 +309,15 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
             .capture
             .open_text::<CAPTURE>(&self.element, classified.text);
         self.push_element(id, tag, void, open_text.stack_flags())?;
+        let children = if void {
+            Children::Childless
+        } else {
+            Children::Counted
+        };
         let structural = self
             .structural
             .as_deref_mut()
-            .map(|state| state.open(self.element.name, !void, &self.element));
+            .map(|state| state.open(&self.element, children));
         crate::scah_trace!(
             self.out.trace,
             TraceEvent::OpenTag {
