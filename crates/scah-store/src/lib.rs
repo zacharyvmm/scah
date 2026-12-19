@@ -35,7 +35,7 @@ use columns::{ColumnPlan, Columns, RowHead, Span};
 pub use element::{Attributes, ElementRef, Elements};
 pub use field::{Buffer, Field};
 pub use id::ElementId;
-pub use text::{TextStore, TextTape, trim_collapsed_range};
+pub use text::{TextStore, TextTape};
 
 /// A query section, as the store needs to know it: the selector its
 /// results are looked up by, the section whose rows they are listed under,

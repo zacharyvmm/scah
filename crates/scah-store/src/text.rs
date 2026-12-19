@@ -26,13 +26,11 @@ impl TextTape {
     }
 
     #[inline]
-    #[allow(dead_code)] // required tape API; used by capacity tests and callers
     pub fn is_empty(&self) -> bool {
         self.content.is_empty()
     }
 
     #[inline]
-    #[allow(dead_code)] // required tape API; used by capacity tests and callers
     pub fn capacity(&self) -> usize {
         self.content.capacity()
     }
@@ -112,42 +110,6 @@ pub struct TextStore {
     pub text: TextTape,
 }
 
-/// Trim leading/trailing collapsible separators from a normalized range
-/// without mutating the shared tape.
-///
-/// Only space, tab, and line break are removed. Must not be applied to
-/// selected preformatted (`pre` / `textarea`) ranges.
-#[inline]
-pub fn trim_collapsed_range(tape: &TextTape, range: Range<usize>) -> Range<usize> {
-    let bytes = tape.as_bytes();
-    if range.start >= range.end || range.end > bytes.len() {
-        return range.start..range.start;
-    }
-
-    let mut start = range.start;
-    let mut end = range.end;
-
-    while start < end && is_normalized_separator(bytes[start]) {
-        start += 1;
-    }
-    while end > start && is_normalized_separator(bytes[end - 1]) {
-        end -= 1;
-    }
-
-    start..end
-}
-
-/// Compatibility alias used by older call sites / tests.
-#[allow(dead_code)]
-pub(crate) fn trim_normalized_range(tape: &TextTape, range: Range<usize>) -> Range<usize> {
-    trim_collapsed_range(tape, range)
-}
-
-#[inline]
-fn is_normalized_separator(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,19 +122,5 @@ mod tests {
         tape.push_str("world");
         assert_eq!(tape.slice(0..tape.len()), "Hello world");
         assert_eq!(tape.slice(6..11), "world");
-    }
-
-    #[test]
-    fn trim_collapsed_range_strips_edges() {
-        let mut tape = TextTape::new();
-        tape.push_str("\nA  B\t\n");
-        assert_eq!(trim_collapsed_range(&tape, 0..tape.len()), 1..5);
-        assert_eq!(tape.slice(1..5), "A  B");
-    }
-
-    #[test]
-    fn trim_empty_stays_empty() {
-        let tape = TextTape::new();
-        assert_eq!(trim_collapsed_range(&tape, 0..0), 0..0);
     }
 }

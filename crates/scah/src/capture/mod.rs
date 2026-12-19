@@ -17,6 +17,7 @@ mod text;
 
 #[cfg(feature = "bench-internals")]
 pub use text::TextPathStats;
+use text::trim_collapsed_range;
 pub(crate) use text::{
     ParserTextState, PendingSeparator, TextEdgePolicy, TextElementBehavior, TextElementFlags,
 };
@@ -27,7 +28,7 @@ use crate::engine::matcher::SaveHit;
 use crate::output::Output;
 use scah_html::{DepthSize, TextTagFlags};
 use scah_query_ir::TextRequirements;
-use scah_store::{ElementId, trim_collapsed_range};
+use scah_store::ElementId;
 
 /// Captures the content of saved elements while the document is parsed.
 #[derive(Debug)]
@@ -85,8 +86,9 @@ impl Capture {
         self.requirements.any()
     }
 
+    /// Whether the parse captures normalized text.
     #[inline(always)]
-    fn captures_text<const CAPTURE: bool>(&self) -> bool {
+    pub(crate) fn captures_text<const CAPTURE: bool>(&self) -> bool {
         CAPTURE && self.requirements.text
     }
 
@@ -99,12 +101,6 @@ impl Capture {
     #[inline(always)]
     pub(crate) fn idle(&self) -> bool {
         self.open_saves.is_empty()
-    }
-
-    /// Whether open tags must be checked for the `hidden` attribute.
-    #[inline(always)]
-    pub(crate) fn needs_hidden<const CAPTURE: bool>(&self) -> bool {
-        self.captures_text::<CAPTURE>()
     }
 
     /// Copy the source text from the last tag up to `end` to the tapes of

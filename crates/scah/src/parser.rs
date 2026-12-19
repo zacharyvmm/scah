@@ -373,7 +373,8 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         if let Some(structural) = self.temp_state.structural.as_ref() {
             interest.add(structural.attribute_interest);
         }
-        if self.capture.needs_hidden::<CAPTURE>() {
+        // A `hidden` element contributes no normalized text.
+        if self.capture.captures_text::<CAPTURE>() {
             interest.require_hidden();
         }
         // A tag ending immediately after its name cannot carry selector
