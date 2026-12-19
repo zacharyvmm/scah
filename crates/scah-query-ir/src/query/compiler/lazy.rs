@@ -1,8 +1,8 @@
 use super::transition::Transition;
-use crate::{Query, QueryBuilder, QuerySection, QuerySectionId, TransitionId};
+use crate::{Query, QueryBuilder, QuerySectionId};
 
 use super::SelectorParseError;
-use super::builder::{Save, SelectionKind};
+use super::builder::{Save, SectionLinks, SelectionKind, graft_sections};
 
 #[derive(Debug, PartialEq, Clone)]
 struct QueryString<S: AsRef<str>> {
@@ -44,9 +44,6 @@ impl LazyQuery {
     }
 }
 
-// NOTE: The disadvantages of this are worst errors for invalid queries,
-//  since build is at the end, thus this probably only be used for Bindings
-// Basicly it's used for owned Strings, but I'll make it work for `&str`
 #[derive(Clone)]
 pub struct LazyQueryBuilder<S: AsRef<str>> {
     queries: Vec<QueryString<S>>,
@@ -84,48 +81,10 @@ impl<S: AsRef<str>> LazyQueryBuilder<S> {
         self
     }
 
-    pub fn append(&mut self, parent: QuerySectionId, mut other: Self) {
-        let selection_length = self.queries.len();
-
-        let mut last_sibling: Option<QuerySectionId> = {
-            if parent.index() + 1 == selection_length {
-                None
-            } else {
-                let mut sibling_index = QuerySectionId(parent.index() + 1);
-                while self.queries[sibling_index.index()].next_sibling.is_some() {
-                    sibling_index = self.queries[sibling_index.index()].next_sibling.unwrap();
-                }
-
-                Some(sibling_index)
-            }
-        };
-        for index in 0..other.queries.len() {
-            let query = &mut other.queries[index];
-            if let Some(next_sibling) = query.next_sibling {
-                query.next_sibling = Some(QuerySectionId(next_sibling.index() + selection_length));
-            }
-
-            if let Some(idx) = query.parent {
-                query.parent = Some(QuerySectionId(idx.index() + selection_length));
-            } else {
-                query.parent = Some(parent);
-
-                let current_index = QuerySectionId(selection_length + index);
-                last_sibling = match last_sibling {
-                    Some(sibling) => {
-                        if sibling.index() < selection_length {
-                            self.queries[sibling.index()].next_sibling = Some(current_index);
-                        } else {
-                            other.queries[sibling.index() - selection_length].next_sibling =
-                                Some(current_index);
-                        }
-                        Some(current_index)
-                    }
-                    None => Some(current_index),
-                };
-            }
-        }
-        self.queries.append(&mut other.queries);
+    /// Moves every section of `other` under `parent`, with the same
+    /// pre-order requirement as [`QueryBuilder::append`].
+    pub fn append(&mut self, parent: QuerySectionId, other: Self) {
+        graft_sections(&mut self.queries, parent, other.queries);
     }
 
     pub fn then_mut<F, I>(&mut self, func: F)
@@ -136,9 +95,9 @@ impl<S: AsRef<str>> LazyQueryBuilder<S> {
         let factory = LazyQueryFactory {};
         let children = func(factory);
 
-        let current_index = QuerySectionId(self.queries.len() - 1);
+        let parent = QuerySectionId(self.queries.len() - 1);
         for child in children {
-            self.append(current_index, child);
+            self.append(parent, child);
         }
     }
 
@@ -155,32 +114,45 @@ impl<S: AsRef<str>> LazyQueryBuilder<S> {
         self.queries.len()
     }
 
+    /// Parses every selector and builds a [`Query`] whose sources borrow
+    /// from the returned tape, a copy of all the selector strings.
+    ///
     /// # Safety
-    /// This is for an internal abstraction for bidings.
+    ///
+    /// The query's `'a` is not tied to the tape. The caller picks `'a` and
+    /// must keep the returned `Arc` alive, and its bytes unmutated, for as
+    /// long as the query is used.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SelectorParseError`] for the first selector scah cannot
+    /// evaluate.
     pub unsafe fn try_to_query<'a>(
         self,
     ) -> Result<(std::sync::Arc<Vec<u8>>, Query<'a>), SelectorParseError> {
-        // I need to do this to unsafely get a slice from the String
         let string_tape_size = self.queries.iter().map(|q| q.source.as_ref().len()).sum();
         let mut string_tape = Vec::with_capacity(string_tape_size);
 
-        let mut queries = Vec::with_capacity(self.queries.len());
-        let mut states = Vec::with_capacity(self.queries.len() * 2);
-        let mut alternatives = Vec::with_capacity(self.queries.len());
+        let mut builder = QueryBuilder {
+            states: Vec::with_capacity(self.queries.len() * 2),
+            selection: Vec::with_capacity(self.queries.len()),
+            alternatives: Vec::with_capacity(self.queries.len()),
+        };
 
         for query in self.queries {
-            let source = {
-                let start = string_tape.len();
-                string_tape.extend_from_slice(query.source.as_ref().as_bytes());
-                let end = string_tape.len();
-
-                unsafe {
-                    let pointer = string_tape.as_ptr();
-
-                    let raw_slice: &[u8] =
-                        std::slice::from_raw_parts(pointer.add(start), end - start);
-                    str::from_utf8_unchecked(raw_slice)
-                }
+            let start = string_tape.len();
+            string_tape.extend_from_slice(query.source.as_ref().as_bytes());
+            let end = string_tape.len();
+            // SAFETY: `string_tape` was allocated with the total length of
+            // all sources, so extending it never reallocates, and moving it
+            // into the `Arc` moves only its header: every slice keeps
+            // pointing into the same heap buffer. `start..end` holds the
+            // bytes of one `&str`, so it is valid UTF-8. The caller keeps
+            // that buffer alive and unmutated for `'a` (see `# Safety`).
+            let source: &'a str = unsafe {
+                let raw_slice =
+                    std::slice::from_raw_parts(string_tape.as_ptr().add(start), end - start);
+                str::from_utf8_unchecked(raw_slice)
             };
 
             let paths = if query.parent.is_some() {
@@ -188,44 +160,21 @@ impl<S: AsRef<str>> LazyQueryBuilder<S> {
             } else {
                 Transition::generate_transition_paths_from_string(source)?
             };
-            let mut section_alternatives = Vec::new();
-            for mut path in paths {
-                let start = states.len();
-                states.append(&mut path);
-                section_alternatives.push(TransitionId(start)..TransitionId(states.len()));
-            }
-            let range = section_alternatives.first().unwrap().start
-                ..section_alternatives.last().unwrap().end;
-            alternatives.push(section_alternatives);
-
-            queries.push(QuerySection {
-                source,
-                range,
-
-                save: query.save,
-                kind: query.kind,
-
-                parent: query.parent,
-                next_sibling: query.next_sibling,
-                // Derived from `alternatives` when the builder builds.
-            });
+            let section = builder.push_section(source, query.save, query.kind, query.parent, paths);
+            builder.selection[section.index()].next_sibling = query.next_sibling;
         }
 
-        Ok((
-            std::sync::Arc::new(string_tape),
-            QueryBuilder {
-                states,
-                selection: queries,
-                alternatives,
-            }
-            .build(),
-        ))
+        Ok((std::sync::Arc::new(string_tape), builder.build()))
+    }
+}
+
+impl<S: AsRef<str>> SectionLinks for QueryString<S> {
+    fn parent_mut(&mut self) -> &mut Option<QuerySectionId> {
+        &mut self.parent
     }
 
-    /// # Safety
-    /// This is for an internal abstraction for bidings.
-    pub unsafe fn to_query<'a>(self) -> (std::sync::Arc<Vec<u8>>, Query<'a>) {
-        unsafe { self.try_to_query() }.unwrap_or_else(|err| panic!("invalid query selector: {err}"))
+    fn next_sibling_mut(&mut self) -> &mut Option<QuerySectionId> {
+        &mut self.next_sibling
     }
 }
 
@@ -248,7 +197,7 @@ mod tests {
     use super::*;
     use crate::AttributeSelections;
     use crate::query::selector::{ClassSelections, Combinator, ElementPredicate};
-    use crate::{Query, QuerySectionId, Save, SelectionKind, TransitionId};
+    use crate::{Query, QuerySection, QuerySectionId, Save, SelectionKind, TransitionId};
 
     #[test]
     fn test_lazy_query_selector() {
@@ -385,7 +334,7 @@ mod tests {
             .first(String::from("a"), Save::all())
             .all(String::from("a"), Save::none());
 
-        let (tape, query) = unsafe { q.to_query() };
+        let (tape, query) = unsafe { q.try_to_query() }.unwrap();
 
         assert_eq!(*tape, b"divaa");
         // std::mem::drop(tape);

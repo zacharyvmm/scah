@@ -77,6 +77,8 @@ breaking change). Rust code that reads results needs the changes in
   returns the buffer of each value, which for attributes may be the new
   `Buffer::Attributes`, and `Field::buffer` is removed. The HTML entity
   decoder and its generated table move from `scah` to `scah-html`. ([#138], [#152])
+- `LazyQueryBuilder::to_query`, which panicked on an invalid selector, is
+  removed. Call `try_to_query`, whose safety contract is now documented.
 
 ### Added
 
