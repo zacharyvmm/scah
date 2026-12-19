@@ -164,25 +164,38 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         }
     }
 
-    pub(crate) fn run(&mut self, reader: &mut Reader<'html>) {
-        if self.parse_error.is_some() {
-            return;
-        }
-        self.bind_source(reader);
+    /// Read the rest of the document, with text capture if any query saves
+    /// text.
+    pub(crate) fn run(&mut self, reader: &mut Reader<'html>) -> Result<(), ParseError> {
         if self.capture.captures_any() {
-            while self.next_mode::<true>(reader) {}
+            self.run_mode::<true>(reader)
         } else {
-            self.run_without_text_capture(reader);
+            self.run_mode::<false>(reader)
         }
     }
 
-    pub(crate) fn run_without_text_capture(&mut self, reader: &mut Reader<'html>) {
+    /// [`XHtmlParser::run`] for queries that save no text. It never references
+    /// the text-capture specialization, so the linker can drop it.
+    pub(crate) fn run_without_text_capture(
+        &mut self,
+        reader: &mut Reader<'html>,
+    ) -> Result<(), ParseError> {
         debug_assert!(!self.capture.captures_any());
-        if self.parse_error.is_some() {
-            return;
+        self.run_mode::<false>(reader)
+    }
+
+    fn run_mode<const CAPTURE: bool>(
+        &mut self,
+        reader: &mut Reader<'html>,
+    ) -> Result<(), ParseError> {
+        if self.parse_error.is_none() {
+            self.bind_source(reader);
+            while self.next_mode::<CAPTURE>(reader) {}
         }
-        self.bind_source(reader);
-        while self.next_mode::<false>(reader) {}
+        match self.take_parse_error() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Point the store at the document being parsed, which saved strings
@@ -826,7 +839,7 @@ mod tests {
         let mut parser = XHtmlParser::new(queries);
         let mut reader = Reader::new(html);
 
-        parser.run(&mut reader);
+        parser.run(&mut reader).unwrap();
 
         assert!(parser.out.store.text().raw_text.as_bytes().is_empty());
         assert!(parser.out.store.text().text.as_bytes().is_empty());
