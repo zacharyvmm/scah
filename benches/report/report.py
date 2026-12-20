@@ -390,7 +390,7 @@ def library_row(library: str, columns: list[Column], baseline: str | None) -> li
             continue
         cell = format_duration(mean)
         baseline_mean = column.means.get(baseline) if baseline is not None else None
-        if baseline_mean is not None and not is_baseline:
+        if baseline_mean and not is_baseline:
             cell += f" ({format_ratio(mean / baseline_mean)})"
         cells.append(f"**{cell}**" if is_baseline else cell)
     return cells

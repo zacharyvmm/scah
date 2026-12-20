@@ -153,6 +153,10 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(rendered.endswith("<!-- /benchmarks:python -->\noutro\n"))
         self.assertEqual(report.render_readme(rendered), rendered)
 
+    def test_library_row_skips_ratio_when_baseline_mean_is_zero(self):
+        columns = [report.Column(scenario="simple-all", size=100, means={"scah": 0.0, "other": 2.0})]
+        self.assertEqual(report.library_row("other", columns, "scah"), ["other", "2.00 ms"])
+
 
 if __name__ == "__main__":
     unittest.main()
