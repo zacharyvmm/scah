@@ -17,7 +17,7 @@ pub mod program;
 mod query;
 
 pub use program::{
-    LaneSource, Program, ProgramFeatures, SectionIndex, SectionMask, StepMask, StepPlan,
+    LaneSource, NO_LANE, Program, ProgramFeatures, SectionIndex, SectionMask, StepMask, StepPlan,
 };
 pub use query::compiler::lazy;
 pub use query::compiler::{
