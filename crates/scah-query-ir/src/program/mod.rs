@@ -325,6 +325,7 @@ impl<'q> Program<'q> {
     #[inline(always)]
     pub fn mask_word(&self, mask: StepMask, word: usize, words: usize) -> u64 {
         debug_assert_eq!(words, self.layout.words);
+        debug_assert!(word < words);
         self.masks[step_row_start(mask, words) + word]
     }
 
@@ -338,6 +339,7 @@ impl<'q> Program<'q> {
         words: usize,
     ) -> u64 {
         debug_assert_eq!(words, self.layout.words);
+        debug_assert!(word < words);
         self.masks[section_row_start(section, mask, words) + word]
     }
 
