@@ -660,19 +660,25 @@ mod tests {
 
     #[test]
     fn statuses_match_scah_h() {
-        let pairs = [
-            (Status::InvalidUtf8, ScahStatus::InvalidUtf8),
-            (Status::InvalidSelector, ScahStatus::InvalidSelector),
-            (Status::EmptyQueries, ScahStatus::EmptyQueries),
-            (
-                Status::MaximumDepthExceeded,
-                ScahStatus::MaximumDepthExceeded,
-            ),
-            (Status::IndexOutOfBounds, ScahStatus::IndexOutOfBounds),
-            (Status::InternalPanic, ScahStatus::InternalPanic),
-            (Status::InputTooLarge, ScahStatus::InputTooLarge),
+        let statuses = [
+            Status::InvalidUtf8,
+            Status::InvalidSelector,
+            Status::EmptyQueries,
+            Status::MaximumDepthExceeded,
+            Status::IndexOutOfBounds,
+            Status::InternalPanic,
+            Status::InputTooLarge,
         ];
-        for (jni, c) in pairs {
+        for jni in statuses {
+            let c = match jni {
+                Status::InvalidUtf8 => ScahStatus::InvalidUtf8,
+                Status::InvalidSelector => ScahStatus::InvalidSelector,
+                Status::EmptyQueries => ScahStatus::EmptyQueries,
+                Status::MaximumDepthExceeded => ScahStatus::MaximumDepthExceeded,
+                Status::IndexOutOfBounds => ScahStatus::IndexOutOfBounds,
+                Status::InternalPanic => ScahStatus::InternalPanic,
+                Status::InputTooLarge => ScahStatus::InputTooLarge,
+            };
             assert_eq!(jni as i32, c as i32, "{jni:?}");
         }
     }
