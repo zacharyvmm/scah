@@ -2,7 +2,7 @@ use scah_html::entities::value_needs_decoding;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use crate::{Buffer, Store, TextTape};
+use crate::{Buffer, Store, TextTape, capacity_bytes};
 
 impl<'html, 'query: 'html> Store<'html, 'query> {
     /// The value of the saved attribute at `index`, with its character
@@ -116,6 +116,6 @@ impl DecodedValues {
     }
 
     fn heap_bytes(&self) -> usize {
-        self.text.capacity() + self.values.capacity() * std::mem::size_of::<DecodedValue>()
+        self.text.capacity() + capacity_bytes(&self.values)
     }
 }

@@ -83,7 +83,7 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
                 starts[parent as usize + 1] += 1;
             }
         }
-        Store::prefix_sum(&mut starts);
+        Self::prefix_sum(&mut starts);
         let mut next = starts.clone();
         let mut children = vec![0; starts[count] as usize];
         let mut roots = Vec::new();
