@@ -137,14 +137,14 @@ impl<'html, 'query> StructuralState<'html, 'query> {
     }
 
     fn next_type_index(&mut self, name: &'html str) -> u32 {
+        let Some(levels) = &mut self.type_counts else {
+            return 0;
+        };
         let tracks_type = self.tracked_type_names.as_ref().is_none_or(|names| {
             names
                 .iter()
                 .any(|tracked| tracked.eq_ignore_ascii_case(name))
         });
-        let Some(levels) = &mut self.type_counts else {
-            return 0;
-        };
         if !tracks_type {
             return 0;
         }
