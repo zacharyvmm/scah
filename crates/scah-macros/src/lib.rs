@@ -125,21 +125,24 @@ fn parse_save_expr(expr: &Expr) -> Result<Save> {
         .iter()
         .map(|s| s.ident.to_string())
         .collect();
-    let [type_name, constructor] = segments.as_slice() else {
-        return Err(syn::Error::new_spanned(
-            expr,
-            "unsupported save expression in query! (expected `Save::<constructor>()`)",
-        ));
+    let constructor = match segments.as_slice() {
+        [type_name, constructor] if type_name == "Save" => constructor.as_str(),
+        _ => {
+            return Err(syn::Error::new_spanned(
+                expr,
+                "unsupported save expression in query! (expected `Save::<constructor>()`)",
+            ));
+        }
     };
-    match [type_name.as_str(), constructor.as_str()] {
-        ["Save", "all"] => Ok(Save::all()),
-        ["Save", "none"] => Ok(Save::none()),
-        ["Save", "only_inner_html"] => Ok(Save::only_inner_html()),
-        ["Save", "name_only"] => Ok(Save::name_only()),
-        ["Save", "only_raw_text"] => Ok(Save::only_raw_text()),
-        ["Save", "only_text"] => Ok(Save::only_text()),
+    match constructor {
+        "all" => Ok(Save::all()),
+        "none" => Ok(Save::none()),
+        "only_inner_html" => Ok(Save::only_inner_html()),
+        "name_only" => Ok(Save::name_only()),
+        "only_raw_text" => Ok(Save::only_raw_text()),
+        "only_text" => Ok(Save::only_text()),
         #[allow(deprecated)]
-        ["Save", "only_text_content"] => Ok(Save::only_text_content()),
+        "only_text_content" => Ok(Save::only_text_content()),
         _ => Err(syn::Error::new_spanned(
             expr,
             "unsupported save expression in query!",
@@ -423,7 +426,7 @@ fn option_query_section_id_tokens(
 
 #[cfg(test)]
 mod tests {
-    use super::{QueryNode, build_query, parse_save_expr};
+    use super::{QueryNode, build_query, emit_static_query, parse_save_expr};
     use syn::Expr;
 
     #[test]
@@ -468,8 +471,13 @@ mod tests {
     }
 
     #[test]
-    fn save_paths_with_the_wrong_segment_count_name_the_expected_form() {
-        for source in ["all()", "scah::Save::all()", "a::b::Save::none()"] {
+    fn save_paths_other_than_save_constructor_name_the_expected_form() {
+        for source in [
+            "all()",
+            "Other::all()",
+            "scah::Save::all()",
+            "a::b::Save::none()",
+        ] {
             let expression = syn::parse_str::<Expr>(source).unwrap();
             let message = parse_save_expr(&expression).unwrap_err().to_string();
             assert!(
@@ -481,6 +489,25 @@ mod tests {
                 "{source}: {message}"
             );
         }
+    }
+
+    #[test]
+    fn emits_static_query_tokens_for_nested_query() {
+        let node = syn::parse_str::<QueryNode>(
+            r#"all("main#app.page[data-role=content i]:not(.hidden):nth-child(2n+1 of .item)", Save::only_text()) => {
+                first(":scope > a[href^=\"https\"], span", Save::name_only()),
+            }"#,
+        )
+        .unwrap();
+        let query = build_query(&node).unwrap();
+        let tokens = emit_static_query(&query).to_string();
+
+        assert!(tokens.contains("StaticQuery"));
+        assert!(tokens.contains("QuerySection :: new_const"));
+        assert!(tokens.contains("PredicateMetadata :: new_const"));
+        assert!(tokens.contains("LocalLogicalPredicate :: Not"));
+        assert!(tokens.contains("StructuralPredicate :: NthChildOf"));
+        assert!(tokens.contains("AttributeCaseSensitivity :: AsciiInsensitive"));
     }
 
     fn nested_is_query(depth: usize) -> QueryNode {

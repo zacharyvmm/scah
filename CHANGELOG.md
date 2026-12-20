@@ -242,7 +242,7 @@ breaking change). Rust code that reads results needs the changes in
   string the error is shown on. ([#143], [#150])
 - `query!` reported "too many segments" for a save expression with too few
   path segments, such as `all()`. Any path other than `Save::<constructor>()`
-  now gets an error that names the expected form.
+  now gets an error that names the expected form. ([#178])
 
 ### Migrating from 0.1
 
@@ -414,3 +414,4 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#153]: https://github.com/zacharyvmm/scah/issues/153
 [#154]: https://github.com/zacharyvmm/scah/pull/154
 [#163]: https://github.com/zacharyvmm/scah/pull/163
+[#178]: https://github.com/zacharyvmm/scah/pull/178
