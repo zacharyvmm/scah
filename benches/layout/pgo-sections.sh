@@ -36,8 +36,9 @@ bench() {
   shift
   RUSTFLAGS="${RUSTFLAGS:-} $*" CARGO_TARGET_DIR="$target" cargo bench -q \
     --manifest-path "$repo_root/Cargo.toml" -p scah-benches \
-    --bench speed_bench_ordinary_gate --no-run
-  ls -t "$target"/release/deps/speed_bench_ordinary_gate-* | grep -v '\.d$' | head -n 1
+    --bench speed_bench_ordinary_gate --no-run \
+    --message-format=json-render-diagnostics \
+    | python3 "$repo_root/benches/cargo_executable.py" speed_bench_ordinary_gate
 }
 
 instrumented=$(bench "$work/generate" "-Cprofile-generate=$work/raw")
