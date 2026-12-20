@@ -16,7 +16,7 @@ pub fn set(bits: &mut [u64], index: usize) {
 }
 
 #[cfg(test)]
-pub fn clear(bits: &mut [u64], index: usize) {
+fn clear(bits: &mut [u64], index: usize) {
     bits[index / 64] &= !(1 << (index % 64));
 }
 
