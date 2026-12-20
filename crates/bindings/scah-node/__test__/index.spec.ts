@@ -391,7 +391,13 @@ test('then accepts a chained child and calls on its own builder', () => {
 })
 
 test('then rejects a callback result that is not an array of builders', () => {
-  const callbacks = [(q: QueryFactory) => [q], () => [{}], () => [1], () => [Query.all('a').build()]]
+  const callbacks = [
+    (q: QueryFactory) => [q],
+    () => [{}],
+    () => [1],
+    () => [Query.all('a').build()],
+    () => [Object.create(QueryBuilder.prototype)],
+  ]
   for (const callback of callbacks) {
     const typed = callback as unknown as (q: QueryFactory) => QueryBuilder[]
     expect(() => Query.all('main').then(typed)).toThrow('a `then` callback must return an array of QueryBuilder')

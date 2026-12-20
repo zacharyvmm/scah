@@ -47,9 +47,11 @@ fn save_or_none(save: Option<JsSave>) -> Save {
 /// then call `build`.
 #[napi(js_name = "QueryBuilder")]
 pub struct JsQueryBuilder {
-    // A `then` callback can call this builder's methods, or return it, while
-    // `then` is still running, so every method borrows the builder through
-    // `&self` and holds the cell only while it reads or writes it.
+    // `RefCell` prevents `&mut LazyQueryBuilder` overlap during a `then`
+    // callback (which can call this builder's methods or return it), holding
+    // the cell only while reading or writing. Upstream `napi-rs` 3.8's `&self`
+    // wrapper still emits `Box::leak(Box::from_raw)` for re-entrant method
+    // calls on the same receiver.
     builder: RefCell<LazyQueryBuilder<String>>,
 }
 
@@ -122,16 +124,21 @@ impl JsQueryBuilder {
 }
 
 fn copy_child(env: &Env, value: &Unknown) -> Result<LazyQueryBuilder<String>> {
-    if !JsQueryBuilder::instance_of(env, value)? {
-        return Err(Error::new(
+    let invalid = || {
+        Error::new(
             Status::InvalidArg,
             "a `then` callback must return an array of QueryBuilder",
-        ));
+        )
+    };
+    if !JsQueryBuilder::instance_of(env, value)? {
+        return Err(invalid());
     }
     // SAFETY: `value` is an instance of the QueryBuilder class, so it wraps a
     // `JsQueryBuilder`, unless its prototype was swapped onto another native
-    // object; napi-rs trusts every method's `this` the same way.
-    let child: ClassInstance<JsQueryBuilder> = unsafe { value.cast() }?;
+    // object; napi-rs trusts every method's `this` the same way. Borrowing
+    // `&JsQueryBuilder` avoids `ClassInstance`'s `Box::leak(Box::from_raw)`
+    // aliasing when a callback returns the receiver itself.
+    let child: &JsQueryBuilder = unsafe { value.cast() }.map_err(|_| invalid())?;
     Ok(child.builder.borrow().clone())
 }
 
