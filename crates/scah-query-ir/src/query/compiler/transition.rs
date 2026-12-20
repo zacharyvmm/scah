@@ -167,10 +167,13 @@ fn collect_attribute_names<'query>(
     attribute_names: &mut Vec<&'query str>,
 ) {
     for attribute in predicate.attributes.as_slice() {
+        if is_metadata_attribute(attribute.name) {
+            continue;
+        }
         let is_new = !attribute_names
             .iter()
             .any(|name| name.eq_ignore_ascii_case(attribute.name));
-        if !is_metadata_attribute(attribute.name) && is_new {
+        if is_new {
             attribute_names.push(attribute.name);
         }
     }
