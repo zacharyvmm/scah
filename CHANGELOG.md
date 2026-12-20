@@ -237,8 +237,9 @@ breaking change). Rust code that reads results needs the changes in
   rejected with "compound :scope anchors are not supported", at the same byte
   as through the factory. The factory and `query!` applied the leading
   `:scope` rule twice, so `:scope :scope > b` matched the parent's `b`
-  children; it now matches nothing, as in a browser and in the bindings.
-  ([#187])
+  children and `:scope :scope` or `:scope :scope.foo` were rejected; all three
+  are now accepted and match nothing, as in a browser, chained/appended
+  builders, and the bindings. ([#187])
 - Selector error positions are byte offsets into the whole selector. An error
   in a later alternative of a selector list, or inside a pseudo-class argument
   such as `:not(...)` or `:nth-child(... of S)`, counted from the start of that

@@ -297,16 +297,22 @@ impl<'query> QueryBuilder<'query> {
         // Sections lay out their alternatives back to back, in section order.
         let mut states = self.states.into_iter();
         for (section, ranges) in self.selection.into_iter().zip(self.alternatives) {
-            let compiled_paths: Vec<Vec<_>> = ranges
-                .iter()
-                .map(|range| {
-                    let path_length = range.end.index() - range.start.index();
-                    states.by_ref().take(path_length).collect()
-                })
-                .collect();
             let paths = match section.parent {
-                Some(_) => compiled_paths,
-                None => Transition::compile_selector_list(section.source, SelectorScope::Nested)?,
+                Some(_) => ranges
+                    .iter()
+                    .map(|range| {
+                        let path_length = range.end.index() - range.start.index();
+                        states.by_ref().take(path_length).collect()
+                    })
+                    .collect(),
+                None => {
+                    let skipped: usize = ranges
+                        .iter()
+                        .map(|range| range.end.index() - range.start.index())
+                        .sum();
+                    states.by_ref().take(skipped).for_each(drop);
+                    Transition::compile_selector_list(section.source, SelectorScope::Nested)?
+                }
             };
             let id = nested.push_section(
                 section.source,

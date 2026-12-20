@@ -607,14 +607,17 @@ fn appended_scope_errors_count_from_the_start_of_the_selector() {
 
 #[test]
 fn nested_queries_compile_the_same_through_every_builder() {
-    // The nested `:scope` rule runs once, so `:scope :scope > b` keeps its
-    // second `:scope`, which a descendant of the scope never matches.
+    // The nested `:scope` rule runs once, so `:scope :scope > b`,
+    // `:scope :scope`, and `:scope :scope.foo` keep their second `:scope`,
+    // which a descendant of the scope never matches.
     for selector in [
         "a",
         ":scope > a",
         "a, :scope b",
         "> :scope > a",
         ":scope :scope > b",
+        ":scope :scope",
+        ":scope :scope.foo",
     ] {
         let factory = Query::all("h1", Save::none())
             .unwrap()
@@ -639,24 +642,31 @@ fn nested_queries_compile_the_same_through_every_builder() {
         assert_eq!(lazy, factory, "{selector:?}");
     }
 
-    let query = Query::all("h1", Save::none())
-        .unwrap()
-        .then(|h1| Ok([h1.all(":scope :scope > b", Save::none())?]))
-        .unwrap()
-        .build();
-    let queries = [query];
-    let store = parse("<h1><b>x</b></h1>", &queries).unwrap();
-    let h1 = store.get("h1").unwrap().next().unwrap();
-    assert_eq!(h1.get(":scope :scope > b").unwrap().count(), 0);
+    let html = r#"<h1 class="foo"><b class="foo">x</b></h1>"#;
+    for selector in [":scope :scope > b", ":scope :scope", ":scope :scope.foo"] {
+        let query = Query::all("h1", Save::none())
+            .unwrap()
+            .then(|h1| Ok([h1.all(selector, Save::none())?]))
+            .unwrap()
+            .build();
+        let queries = [query];
+        let store = parse(html, &queries).unwrap();
+        let h1 = store.get("h1").unwrap().next().unwrap();
+        assert_eq!(h1.get(selector).unwrap().count(), 0, "{selector:?}");
+    }
 
     let static_query = query! {
         all("h1", Save::none()) => {
-            all(":scope :scope > b", Save::none())
+            all(":scope :scope > b", Save::none()),
+            all(":scope :scope", Save::none()),
+            all(":scope :scope.foo", Save::none()),
         }
     };
-    let store = parse("<h1><b>x</b></h1>", std::slice::from_ref(&static_query)).unwrap();
+    let store = parse(html, std::slice::from_ref(&static_query)).unwrap();
     let h1 = store.get("h1").unwrap().next().unwrap();
-    assert_eq!(h1.get(":scope :scope > b").unwrap().count(), 0);
+    for selector in [":scope :scope > b", ":scope :scope", ":scope :scope.foo"] {
+        assert_eq!(h1.get(selector).unwrap().count(), 0, "{selector:?}");
+    }
 }
 
 #[test]
