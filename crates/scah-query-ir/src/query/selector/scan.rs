@@ -100,9 +100,10 @@ pub(crate) fn scan(source: &str, mut visit: impl FnMut(usize, u8) -> bool) -> Sc
 /// Splits a selector list on its top-level commas into its alternatives,
 /// trimmed of CSS whitespace, each located at its byte offset in `source`.
 ///
-/// An empty alternative is located at the comma that makes it empty instead: the comma after it, or for the last alternative of a
-/// list, the comma before it. That is where an error about it points. A
-/// source with no commas is a single alternative.
+/// An empty alternative is located at the comma that makes it empty instead:
+/// the comma after it, or for the last alternative of a list, the comma before
+/// it. That is where an error about it points. A source with no commas is a
+/// single alternative.
 pub(crate) fn split_selector_list(source: &str) -> Vec<Located<'_>> {
     let mut parts = Vec::new();
     let mut start = 0;
