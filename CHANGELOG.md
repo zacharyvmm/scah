@@ -79,6 +79,7 @@ breaking change). Rust code that reads results needs the changes in
   decoder and its generated table move from `scah` to `scah-html`. ([#138], [#152])
 - `LazyQueryBuilder::to_query`, which panicked on an invalid selector, is
   removed. Call `try_to_query`, whose safety contract is now documented.
+  ([#163])
 
 ### Added
 
@@ -409,3 +410,4 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#151]: https://github.com/zacharyvmm/scah/pull/151
 [#153]: https://github.com/zacharyvmm/scah/issues/153
 [#154]: https://github.com/zacharyvmm/scah/pull/154
+[#163]: https://github.com/zacharyvmm/scah/pull/163

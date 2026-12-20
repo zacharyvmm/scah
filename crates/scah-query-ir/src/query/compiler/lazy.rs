@@ -130,8 +130,14 @@ impl<S: AsRef<str>> LazyQueryBuilder<S> {
     pub unsafe fn try_to_query<'a>(
         self,
     ) -> Result<(std::sync::Arc<Vec<u8>>, Query<'a>), SelectorParseError> {
-        let string_tape_size = self.queries.iter().map(|q| q.source.as_ref().len()).sum();
-        let mut string_tape = Vec::with_capacity(string_tape_size);
+        let mut string_tape = Vec::new();
+        let mut source_ranges = Vec::with_capacity(self.queries.len());
+        for query in &self.queries {
+            let start = string_tape.len();
+            string_tape.extend_from_slice(query.source.as_ref().as_bytes());
+            source_ranges.push(start..string_tape.len());
+        }
+        let string_tape = std::sync::Arc::new(string_tape);
 
         let mut builder = QueryBuilder {
             states: Vec::with_capacity(self.queries.len() * 2),
@@ -139,19 +145,16 @@ impl<S: AsRef<str>> LazyQueryBuilder<S> {
             alternatives: Vec::with_capacity(self.queries.len()),
         };
 
-        for query in self.queries {
-            let start = string_tape.len();
-            string_tape.extend_from_slice(query.source.as_ref().as_bytes());
-            let end = string_tape.len();
-            // SAFETY: `string_tape` was allocated with the total length of
-            // all sources, so extending it never reallocates, and moving it
-            // into the `Arc` moves only its header: every slice keeps
-            // pointing into the same heap buffer. `start..end` holds the
-            // bytes of one `&str`, so it is valid UTF-8. The caller keeps
-            // that buffer alive and unmutated for `'a` (see `# Safety`).
+        for (query, range) in self.queries.into_iter().zip(source_ranges) {
+            // SAFETY: `string_tape` is frozen behind `Arc` before any slice is
+            // created, so its heap buffer is never reallocated or mutated
+            // during compilation. Each `range` comes from appending one `&str`,
+            // so `range` is in bounds and valid UTF-8. The caller keeps the
+            // returned `Arc` alive and its bytes unmutated for `'a` (see
+            // `# Safety`).
             let source: &'a str = unsafe {
                 let raw_slice =
-                    std::slice::from_raw_parts(string_tape.as_ptr().add(start), end - start);
+                    std::slice::from_raw_parts(string_tape.as_ptr().add(range.start), range.len());
                 str::from_utf8_unchecked(raw_slice)
             };
 
@@ -164,7 +167,7 @@ impl<S: AsRef<str>> LazyQueryBuilder<S> {
             builder.selection[section.index()].next_sibling = query.next_sibling;
         }
 
-        Ok((std::sync::Arc::new(string_tape), builder.build()))
+        Ok((string_tape, builder.build()))
     }
 }
 
@@ -462,5 +465,56 @@ mod tests {
             .unwrap();
             assert_eq!(error.message(), NESTING_ERROR, "nested depth {depth}");
         }
+    }
+
+    #[test]
+    fn try_to_query_reads_each_source_once() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct ShiftingSource {
+            first: &'static str,
+            second: &'static str,
+            calls: Rc<Cell<usize>>,
+        }
+
+        impl AsRef<str> for ShiftingSource {
+            fn as_ref(&self) -> &str {
+                let call = self.calls.get();
+                self.calls.set(call + 1);
+                if call == 0 { self.first } else { self.second }
+            }
+        }
+
+        let first_calls = Rc::new(Cell::new(0));
+        let second_calls = Rc::new(Cell::new(0));
+        let long = "div.a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p";
+        let q = LazyQuery::all(
+            ShiftingSource {
+                first: "div",
+                second: long,
+                calls: Rc::clone(&first_calls),
+            },
+            Save::none(),
+        )
+        .all(
+            ShiftingSource {
+                first: "span",
+                second: long,
+                calls: Rc::clone(&second_calls),
+            },
+            Save::none(),
+        );
+
+        let (tape, query) = unsafe { q.try_to_query() }.unwrap();
+
+        assert_eq!(first_calls.get(), 1);
+        assert_eq!(second_calls.get(), 1);
+        assert_eq!(*tape, b"divspan");
+        assert_eq!(query.queries[0].source, "div");
+        assert_eq!(query.queries[1].source, "span");
+        let range = tape.as_ptr_range();
+        assert!(range.contains(&query.queries[0].source.as_ptr()));
+        assert!(range.contains(&query.queries[1].source.as_ptr()));
     }
 }
