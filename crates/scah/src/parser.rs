@@ -483,8 +483,8 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         self.continue_after_tag::<CAPTURE>(tag_flow, reader)
     }
 
-    /// Whether another tag should be processed. At the end of the input
-    /// (trailing whitespace included) elements still open are closed, so
+    /// Break once parsing is finished or the input ends. At the end of the
+    /// input (trailing whitespace included) elements still open are closed, so
     /// their saved content is finalized.
     #[inline(always)]
     fn continue_after_tag<const CAPTURE: bool>(
