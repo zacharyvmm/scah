@@ -1,7 +1,6 @@
 use crate::Reader;
 use crate::attribute_interest::AttributeInterest;
 use crate::attributes::ElementAttributeToken;
-use crate::tag::TagFlags;
 
 /// A key-value pair representing an HTML element attribute.
 ///
@@ -170,15 +169,6 @@ impl<'html> XHtmlElement<'html> {
         } else {
             self.add_to_element(attribute, attribute_tape, start);
         }
-    }
-
-    pub fn is_self_closing(&self) -> bool {
-        // HTML void elements are always self-closing, with or without a
-        // trailing `/`. In HTML mode a trailing `/` on a non-void element is
-        // ignored (it does not make the element self-closing), so tag name is
-        // the only signal here. The trailing solidus is stripped during
-        // tokenization and never reaches the attribute list.
-        TagFlags::classify(self.name).is_void()
     }
 
     #[inline]

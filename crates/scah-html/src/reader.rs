@@ -85,25 +85,10 @@ impl<'a> Reader<'a> {
         self.source().get(self.position).copied()
     }
 
-    /// Peek at the byte `offset` positions ahead of the cursor without
-    /// advancing. Returns `None` when the position is past the end of input.
-    #[inline]
-    pub fn peek_at(&self, offset: usize) -> Option<u8> {
-        self.source().get(self.position + offset).copied()
-    }
-
     #[inline]
     pub fn next_while_list(&mut self, characters: &[u8]) {
         let len = self.source().len();
         while self.position < len && characters.contains(&self.source()[self.position]) {
-            self.position += 1;
-        }
-    }
-
-    #[inline]
-    pub fn next_while(&mut self, character: u8) {
-        let len = self.source().len();
-        while self.position < len && self.source()[self.position] == character {
             self.position += 1;
         }
     }
@@ -190,13 +175,14 @@ impl<'a> Reader<'a> {
     /// Check whether the bytes immediately before the cursor match `suffix`,
     /// without interpreting them as UTF-8. Safe to call when the cursor sits
     /// in the middle of a multibyte character.
-    #[inline]
-    pub fn preceding_bytes_eq(&self, suffix: &[u8]) -> bool {
+    #[cfg(test)]
+    pub(crate) fn preceding_bytes_eq(&self, suffix: &[u8]) -> bool {
         let position = self.position;
         position >= suffix.len() && &self.source()[position - suffix.len()..position] == suffix
     }
 
-    pub fn match_ignore_case(&self, s: &str) -> bool {
+    #[cfg(test)]
+    pub(crate) fn match_ignore_case(&self, s: &str) -> bool {
         if self.position + s.len() > self.source().len() {
             return false;
         }
