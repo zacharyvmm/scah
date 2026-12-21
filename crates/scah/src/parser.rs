@@ -315,8 +315,9 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         self.position.reader_position = reader.get_position();
 
         let void = tag.is_void();
-        let text_tag = self.capture.text_tag::<CAPTURE>(classified.text);
-        let open_text = self.capture.open_text::<CAPTURE>(&self.element, text_tag);
+        let open_text = self
+            .capture
+            .open_text::<CAPTURE>(&self.element, classified.text);
         self.push_element(id, tag, void, open_text.stack_flags())?;
         let structural = self
             .temp_state

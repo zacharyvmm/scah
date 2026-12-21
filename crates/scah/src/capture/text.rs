@@ -3,48 +3,7 @@ use scah_html::entities::{
     decode_character_references_normalizing_source_newlines,
 };
 use scah_html::{DepthSize, TextTagFlags};
-use scah_query_ir::TextRequirements;
 use scah_store::TextTape;
-
-/// Which text representations the current parse is capturing.
-///
-/// Constructed once from [`TextRequirements`] so hot parser paths can branch
-/// on a compact mode instead of repeatedly inspecting requirement bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TextCaptureMode {
-    None,
-    RawOnly,
-    TextOnly,
-    Both,
-}
-
-impl TextCaptureMode {
-    #[inline]
-    pub const fn from_requirements(requirements: TextRequirements) -> Self {
-        match (requirements.raw_text, requirements.text) {
-            (false, false) => Self::None,
-            (true, false) => Self::RawOnly,
-            (false, true) => Self::TextOnly,
-            (true, true) => Self::Both,
-        }
-    }
-
-    #[inline]
-    pub const fn captures_any(self) -> bool {
-        !matches!(self, Self::None)
-    }
-
-    #[inline]
-    #[allow(dead_code)] // part of the capture-mode API surface
-    pub const fn captures_raw(self) -> bool {
-        matches!(self, Self::RawOnly | Self::Both)
-    }
-
-    #[inline]
-    pub const fn captures_text(self) -> bool {
-        matches!(self, Self::TextOnly | Self::Both)
-    }
-}
 
 /// Whether a saved element's normalized range should trim collapsible edges.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -78,15 +37,21 @@ pub(crate) struct TextElementBehavior {
 
 impl TextElementBehavior {
     #[inline]
-    pub fn flags(self) -> TextElementFlags {
-        let mut flags = TextElementFlags::empty();
-        if self.suppressed {
-            flags.insert(TextElementFlags::SUPPRESSED);
+    pub fn new(tag: TextTagFlags, has_hidden: bool) -> Self {
+        let suppressed = tag.is_suppressed() || has_hidden;
+        let preformatted = tag.is_preformatted();
+        let opening_separator = if suppressed {
+            PendingSeparator::None
+        } else if tag.is_block() || tag.is_row() {
+            PendingSeparator::LineBreak
+        } else {
+            PendingSeparator::None
+        };
+        Self {
+            suppressed,
+            preformatted,
+            opening_separator,
         }
-        if self.preformatted {
-            flags.insert(TextElementFlags::PREFORMATTED);
-        }
-        flags
     }
 
     /// Merge runtime behavior with tag classification bits for the open stack.
@@ -104,12 +69,10 @@ impl TextElementBehavior {
     }
 }
 
-/// Parser-only state for streaming text capture into shared tapes.
+/// Normalizes the source text of saved elements into the shared text tape.
 #[derive(Debug)]
 pub(crate) struct ParserTextState {
-    pub mode: TextCaptureMode,
-    pub source_start: Option<usize>,
-    pending: PendingSeparator,
+    pending_separator: PendingSeparator,
     suppressed_depth: u16,
     preformatted_depth: u16,
     /// Depth at which an immediate initial newline may still be stripped.
@@ -124,21 +87,13 @@ pub(crate) struct ParserTextState {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TextPathStats {
     pub flush_calls: usize,
-    pub mark_start_calls: usize,
-    pub normalized_behavior_computations: usize,
-    pub hidden_attribute_scans: usize,
     pub decoded_fragments: usize,
-    pub tag_classifications: usize,
-    pub text_tag_classifications: usize,
-    pub text_flag_writes: usize,
 }
 
 impl ParserTextState {
-    pub fn new(requirements: TextRequirements) -> Self {
+    pub fn new() -> Self {
         Self {
-            mode: TextCaptureMode::from_requirements(requirements),
-            source_start: None,
-            pending: PendingSeparator::None,
+            pending_separator: PendingSeparator::None,
             suppressed_depth: 0,
             preformatted_depth: 0,
             initial_newline_depth: None,
@@ -146,23 +101,6 @@ impl ParserTextState {
             #[cfg(feature = "bench-internals")]
             path_stats: TextPathStats::default(),
         }
-    }
-
-    #[inline]
-    #[allow(dead_code)] // used by raw-only specialization paths / future call sites
-    pub fn captures_raw(&self) -> bool {
-        self.mode.captures_raw()
-    }
-
-    #[inline]
-    pub fn captures_text(&self) -> bool {
-        self.mode.captures_text()
-    }
-
-    #[inline]
-    #[allow(dead_code)] // mirrored by parser.capture_mode for hot-path checks
-    pub fn captures_any(&self) -> bool {
-        self.mode.captures_any()
     }
 
     #[inline]
@@ -196,15 +134,6 @@ impl ParserTextState {
         }
     }
 
-    #[inline]
-    pub fn mark_source_start(&mut self, position: usize) {
-        #[cfg(feature = "bench-internals")]
-        {
-            self.path_stats.mark_start_calls += 1;
-        }
-        self.source_start = Some(position);
-    }
-
     /// Cancel pending initial-newline stripping (comment/declaration/child tag).
     #[inline]
     pub fn cancel_initial_newline(&mut self) {
@@ -215,16 +144,16 @@ impl ParserTextState {
     /// This prevents whitespace from one disjoint match leaking into the next.
     #[inline]
     pub fn discard_pending(&mut self) {
-        self.pending = PendingSeparator::None;
+        self.pending_separator = PendingSeparator::None;
     }
 
     #[inline]
     pub fn queue_separator(&mut self, separator: PendingSeparator) {
-        if !self.captures_text() || self.suppressed_depth > 0 {
+        if self.suppressed_depth > 0 {
             return;
         }
-        if separator > self.pending {
-            self.pending = separator;
+        if separator > self.pending_separator {
+            self.pending_separator = separator;
         }
     }
 
@@ -237,10 +166,10 @@ impl ParserTextState {
     /// ranking (`Tab + LineBreak => LineBreak`).
     #[inline]
     pub fn queue_cell_boundary(&mut self) {
-        if !self.captures_text() || self.suppressed_depth > 0 {
+        if self.suppressed_depth > 0 {
             return;
         }
-        self.pending = PendingSeparator::Tab;
+        self.pending_separator = PendingSeparator::Tab;
     }
 
     /// Emit a pending separator with canonical physical form.
@@ -250,7 +179,7 @@ impl ParserTextState {
     /// etc.) before this runs. Literal preformatted whitespace already on the
     /// tape is left intact.
     pub fn flush_pending(&mut self, tape: &mut TextTape) {
-        let pending = std::mem::take(&mut self.pending);
+        let pending = std::mem::take(&mut self.pending_separator);
         apply_separator(tape, pending);
     }
 
@@ -260,7 +189,7 @@ impl ParserTextState {
         source: &str,
         depth: DepthSize,
     ) {
-        if !self.captures_text() || self.suppressed_depth > 0 || source.is_empty() {
+        if self.suppressed_depth > 0 || source.is_empty() {
             return;
         }
 
@@ -410,76 +339,39 @@ impl ParserTextState {
         }
     }
 
-    /// Apply opening-boundary behavior for a visible (or suppressed) element.
+    /// Emit the separators that must sit before a newly opened element's
+    /// text range starts.
     ///
-    /// Elements that begin suppression (`behavior.suppressed`) and descendants
-    /// already inside a suppressed subtree (`suppressed_depth > 0`) must not
-    /// queue or flush opening separators. Direct suppression is checked here
-    /// because depth is incremented only in [`Self::after_open_element`].
+    /// A separator owned by the parent or a preceding sibling must reach the
+    /// tape before the element records `text_start` whenever edge trimming
+    /// would not remove it from the element's range: when the element opens
+    /// a block (its own opening separator is flushed with it), keeps its
+    /// edges ([`TextEdgePolicy::Preserve`]), or is a table cell, so that
+    /// consecutive empty cells each contribute their own tab. Once flushed,
+    /// those bytes are immutable.
     ///
-    /// Opening separators are flushed before the child's text range starts so
-    /// parent-owned structural newlines sit outside the child range. Once
-    /// flushed, those bytes are immutable.
-    ///
-    /// Callers that capture a normalized range start must also call
-    /// [`Self::before_text_range_start`] afterward so any remaining
-    /// parent/sibling-owned pending separator is emitted outside that range.
-    pub fn before_open_element(
-        &mut self,
-        tape: &mut TextTape,
-        behavior: TextElementBehavior,
-        is_void: bool,
-    ) {
-        if !self.captures_text() || behavior.suppressed || self.suppressed_depth > 0 {
-            return;
-        }
-        if !is_void && behavior.opening_separator != PendingSeparator::None {
-            self.queue_separator(behavior.opening_separator);
-            self.flush_pending(tape);
-        }
-    }
-
-    /// Flush pending separators that must not belong to the newly opened
-    /// element's normalized range.
-    ///
-    /// Pending bytes caused by preceding siblings or parent context must be
-    /// emitted before `text_start` is recorded when:
-    /// - the element uses [`TextEdgePolicy::Preserve`] (preformatted / inherited
-    ///   preformatted), because edge trimming will not remove a leaked separator
-    /// - the element is a visible table cell, so consecutive empty cells each
-    ///   contribute their own tab boundary on the shared tape
-    ///
-    /// Suppressed elements and descendants already inside a suppressed subtree
-    /// must not flush: opening a hidden/`script`/`style`/`template` subtree
-    /// (or nesting inside one) must not force a parent separator onto the tape.
-    pub fn before_text_range_start(
+    /// A suppressed element, or one inside a suppressed subtree, emits
+    /// nothing: opening hidden content must not force a parent separator onto
+    /// the tape. Call it before [`Self::enter_element`], which counts the
+    /// element's own suppression.
+    pub fn open_boundary(
         &mut self,
         tape: &mut TextTape,
         behavior: TextElementBehavior,
         edge_policy: TextEdgePolicy,
         is_table_cell: bool,
+        is_void: bool,
     ) {
-        if !self.captures_text() || behavior.suppressed || self.suppressed_depth > 0 {
+        if behavior.suppressed || self.suppressed_depth > 0 {
             return;
         }
-
-        if edge_policy == TextEdgePolicy::Preserve || is_table_cell {
+        let queues_opening = !is_void && behavior.opening_separator != PendingSeparator::None;
+        if queues_opening {
+            self.queue_separator(behavior.opening_separator);
+        }
+        if queues_opening || edge_policy == TextEdgePolicy::Preserve || is_table_cell {
             self.flush_pending(tape);
         }
-    }
-
-    pub fn after_open_element(&mut self, behavior: TextElementBehavior, depth: DepthSize) {
-        if !self.captures_text() {
-            return;
-        }
-        self.enter_element(behavior.flags(), depth);
-    }
-
-    pub fn after_close_element(&mut self, behavior_flags: TextElementFlags, depth: DepthSize) {
-        if !self.captures_text() {
-            return;
-        }
-        self.exit_element(behavior_flags, depth);
     }
 
     pub fn enter_element(&mut self, flags: TextElementFlags, depth: DepthSize) {
@@ -717,10 +609,7 @@ mod tests {
 
     #[test]
     fn pending_space_upgrades_to_linebreak_without_tape_mutation() {
-        let mut state = ParserTextState::new(TextRequirements {
-            raw_text: false,
-            text: true,
-        });
+        let mut state = ParserTextState::new();
         let mut tape = TextTape::new();
         tape.push_str("A");
         state.queue_separator(PendingSeparator::Space);
@@ -731,10 +620,7 @@ mod tests {
 
     #[test]
     fn cell_boundary_replaces_pending_linebreak() {
-        let mut state = ParserTextState::new(TextRequirements {
-            raw_text: false,
-            text: true,
-        });
+        let mut state = ParserTextState::new();
         let mut tape = TextTape::new();
 
         tape.push_str("A");
@@ -747,10 +633,7 @@ mod tests {
 
     #[test]
     fn row_boundary_upgrades_pending_cell_tab_to_linebreak() {
-        let mut state = ParserTextState::new(TextRequirements {
-            raw_text: false,
-            text: true,
-        });
+        let mut state = ParserTextState::new();
         let mut tape = TextTape::new();
 
         tape.push_str("A");
@@ -763,10 +646,7 @@ mod tests {
 
     #[test]
     fn edge_policy_inherits_preformatted_context() {
-        let mut state = ParserTextState::new(TextRequirements {
-            raw_text: false,
-            text: true,
-        });
+        let mut state = ParserTextState::new();
         state.enter_element(TextElementFlags::PREFORMATTED, 1);
         let child = TextElementBehavior {
             suppressed: false,
@@ -781,10 +661,7 @@ mod tests {
 
     #[test]
     fn edge_policy_table_cell_preserves_literal_edges() {
-        let state = ParserTextState::new(TextRequirements {
-            raw_text: false,
-            text: true,
-        });
+        let state = ParserTextState::new();
         let cell = TextElementBehavior {
             suppressed: false,
             preformatted: false,
@@ -798,10 +675,7 @@ mod tests {
 
     #[test]
     fn edge_policy_suppressed_inside_pre_still_trims() {
-        let mut state = ParserTextState::new(TextRequirements {
-            raw_text: false,
-            text: true,
-        });
+        let mut state = ParserTextState::new();
         state.enter_element(TextElementFlags::PREFORMATTED, 1);
         let child = TextElementBehavior {
             suppressed: true,
@@ -816,10 +690,7 @@ mod tests {
 
     #[test]
     fn inherited_suppression_blocks_pre_range_flush() {
-        let mut state = ParserTextState::new(TextRequirements {
-            raw_text: false,
-            text: true,
-        });
+        let mut state = ParserTextState::new();
         let mut tape = TextTape::new();
 
         tape.push_str("A");
@@ -833,10 +704,11 @@ mod tests {
             opening_separator: PendingSeparator::None,
         };
 
-        state.before_text_range_start(
+        state.open_boundary(
             &mut tape,
             visible_descendant,
             TextEdgePolicy::Preserve,
+            false,
             false,
         );
 
@@ -850,10 +722,7 @@ mod tests {
 
     #[test]
     fn inherited_suppression_blocks_opening_boundary_flush() {
-        let mut state = ParserTextState::new(TextRequirements {
-            raw_text: false,
-            text: true,
-        });
+        let mut state = ParserTextState::new();
         let mut tape = TextTape::new();
 
         tape.push_str("A");
@@ -866,7 +735,13 @@ mod tests {
             opening_separator: PendingSeparator::LineBreak,
         };
 
-        state.before_open_element(&mut tape, block_descendant, false);
+        state.open_boundary(
+            &mut tape,
+            block_descendant,
+            TextEdgePolicy::TrimCollapsedSeparators,
+            false,
+            false,
+        );
 
         assert_eq!(tape.slice(0..tape.len()), "A");
     }
