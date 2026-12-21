@@ -30,6 +30,29 @@ const WORD_BOUNDARIES: [u8; 9] = [
 ];
 
 impl<'a> ElementAttributeToken<'a> {
+    /// Read a quoted value immediately after its key. The caller falls
+    /// back to individual tokens for whitespace, unquoted values and EOF.
+    #[inline]
+    pub(crate) fn quoted_assignment(reader: &mut Reader<'a>) -> Option<&'a str> {
+        let [EQUAL, quote @ (DOUBLEQUOTE | SINGLEQUOTE), ..] =
+            reader.source()[reader.get_position()..]
+        else {
+            return None;
+        };
+        reader.advance_to(reader.get_position() + 2);
+        Some(Self::quoted(reader, quote))
+    }
+
+    /// The opening quote has already been consumed.
+    #[inline]
+    fn quoted(reader: &mut Reader<'a>, quote: u8) -> &'a str {
+        let start = reader.get_position();
+        reader.next_until_unescaped(quote, BACKSLASH);
+        let value = reader.slice(start..reader.get_position());
+        reader.skip();
+        value
+    }
+
     /// Read the next attribute token.
     ///
     /// `in_value` must be `true` when the caller is expecting an unquoted
@@ -54,28 +77,7 @@ impl<'a> ElementAttributeToken<'a> {
         let start_pos = reader.get_position();
 
         match reader.next()? {
-            DOUBLEQUOTE => {
-                let star_position = reader.get_position();
-                reader.next_until_unescaped(DOUBLEQUOTE, BACKSLASH);
-                // SAFETY: the range starts after a quote and ends at a quote
-                // or the end of the source.
-                let content_inside_quotes =
-                    unsafe { reader.slice_unchecked(star_position..reader.get_position()) };
-                reader.skip();
-
-                Some(Self::String(content_inside_quotes))
-            }
-            SINGLEQUOTE => {
-                let star_position = reader.get_position();
-                reader.next_until_unescaped(SINGLEQUOTE, BACKSLASH);
-                // SAFETY: the range starts after a quote and ends at a quote
-                // or the end of the source.
-                let content_inside_quotes =
-                    unsafe { reader.slice_unchecked(star_position..reader.get_position()) };
-                reader.skip();
-
-                Some(Self::String(content_inside_quotes))
-            }
+            quote @ (DOUBLEQUOTE | SINGLEQUOTE) => Some(Self::String(Self::quoted(reader, quote))),
             EQUAL => Some(Self::Equal),
             END_OF_ELEMENT => None,
             _ => {
@@ -111,6 +113,33 @@ impl<'a> ElementAttributeToken<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_assignment_consumes_exactly_two_tokens_or_nothing() {
+        for input in [r#"="λ\"x" next"#, "=''/>", "='a>b' c", "='unfinished"] {
+            let mut fast = Reader::new(input);
+            let mut tokens = Reader::new(input);
+            let value = ElementAttributeToken::quoted_assignment(&mut fast).unwrap();
+            // SAFETY: both reads start at character boundaries, at the start
+            // of the string and immediately after the ASCII equals sign.
+            unsafe {
+                assert_eq!(
+                    ElementAttributeToken::next(&mut tokens, false),
+                    Some(ElementAttributeToken::Equal)
+                );
+                assert_eq!(
+                    ElementAttributeToken::next(&mut tokens, true),
+                    Some(ElementAttributeToken::String(value))
+                );
+            }
+            assert_eq!(fast.get_position(), tokens.get_position());
+        }
+        for input in ["", "=", " =''", "= ''", "=unquoted", ">", " next"] {
+            let mut reader = Reader::new(input);
+            assert_eq!(ElementAttributeToken::quoted_assignment(&mut reader), None);
+            assert_eq!(reader.get_position(), 0);
+        }
+    }
 
     #[test]
     fn basic_attribute_iterator() {
