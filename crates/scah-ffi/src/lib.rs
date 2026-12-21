@@ -128,12 +128,14 @@ impl OwnedStore {
     /// The element with row id `id`, for a binding that hands ids to foreign
     /// code and must check the ones it gets back.
     pub fn element(&self, id: usize) -> Result<ElementRef<'_, '_, '_>, ElementOutOfBounds> {
+        // Foreign callers can supply ids wider than the store's u32 rows.
+        let store_len = self.store.len();
+        if id >= store_len {
+            return Err(ElementOutOfBounds { id, store_len });
+        }
         self.store
             .element(ElementId::from(id))
-            .ok_or_else(|| ElementOutOfBounds {
-                id,
-                store_len: self.store.len(),
-            })
+            .ok_or(ElementOutOfBounds { id, store_len })
     }
 }
 
@@ -245,6 +247,7 @@ mod tests {
         let q = query(LazyQuery::all("a".to_owned(), Save::none()));
         let store = OwnedStore::parse("<a></a><a></a>".into(), &[&q]).unwrap();
         assert_eq!(store.element(1).unwrap().name(), "a");
+        assert_eq!(store.element(usize::MAX).unwrap_err().id, usize::MAX);
         let err = store.element(2).unwrap_err();
         assert_eq!(
             err,

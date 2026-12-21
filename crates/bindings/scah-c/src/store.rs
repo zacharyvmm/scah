@@ -1022,6 +1022,16 @@ pub(crate) mod tests {
                 "element id 1 is out of bounds for a store of 1 elements"
             );
 
+            let status = scah_element_name(store, usize::MAX, &mut key, &mut error);
+            assert_eq!(status, ScahStatus::IndexOutOfBounds);
+            assert_eq!(
+                take_message(error),
+                format!(
+                    "element id {} is out of bounds for a store of 1 elements",
+                    usize::MAX
+                )
+            );
+
             let status = scah_element_get(store, 7, view("a"), &mut list, ptr::null_mut());
             assert_eq!(status, ScahStatus::IndexOutOfBounds);
             assert!(list.is_null());

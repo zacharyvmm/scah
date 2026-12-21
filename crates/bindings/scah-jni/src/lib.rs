@@ -175,8 +175,15 @@ unsafe fn free<T>(handle: jlong) {
 unsafe fn element<'a>(store: jlong, element: jlong) -> Result<ElementRef<'a, 'a, 'a>> {
     // SAFETY: guaranteed by the caller.
     let store = unsafe { borrow::<OwnedStore>(store) };
-    // Ids come from this library, so a negative one is just out of bounds.
-    let id = usize::try_from(element).unwrap_or(usize::MAX);
+    let id = usize::try_from(element).map_err(|_| {
+        Failure::Scah(
+            INDEX_OUT_OF_BOUNDS,
+            format!(
+                "element id {element} is out of bounds for a store of {} elements",
+                store.store().len()
+            ),
+        )
+    })?;
     Ok(store.element(id)?)
 }
 
