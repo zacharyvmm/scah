@@ -21,7 +21,7 @@ use crate::debug::ImpliedCloseReason;
 use crate::debug::{TraceEvent, TraceStore};
 use crate::engine::matcher::{AnyMatcher, SaveHit};
 use crate::engine::structural::{Children, StructuralState};
-use crate::output::Output;
+use crate::output::{Output, scah_trace};
 use crate::{CapacityOptions, Program, QuerySpec, Store};
 use scah_html::{
     Attribute, AttributeInterest, AutoTagIndexer, ClassifiedTag, DepthSize, IndexingMode,
@@ -318,7 +318,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
             .structural
             .as_deref_mut()
             .map(|state| state.open(&self.element, children));
-        crate::scah_trace!(
+        scah_trace!(
             self.out.trace,
             TraceEvent::OpenTag {
                 tag: self.element.name,
@@ -498,7 +498,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         reader: &mut Reader<'html>,
     ) -> ControlFlow<()> {
         if tag_flow.is_break() {
-            crate::scah_trace!(
+            scah_trace!(
                 self.out.trace,
                 TraceEvent::EarlyExit {
                     reader_position: reader.get_position(),
@@ -522,7 +522,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         #[cfg_attr(not(any(feature = "trace", test)), allow(unused_variables))] html_len: usize,
         #[cfg_attr(not(any(feature = "trace", test)), allow(unused_variables))] query_count: usize,
     ) {
-        crate::scah_trace!(
+        scah_trace!(
             self.out.trace,
             TraceEvent::ParseStarted {
                 html_len,
@@ -558,7 +558,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         let tapes = store.text();
         let (raw_text_len, text_len) = (tapes.raw_text.len(), tapes.text.len());
         let store = store.finish();
-        crate::scah_trace!(
+        scah_trace!(
             trace,
             TraceEvent::ParseFinished {
                 element_count: store.len(),
@@ -606,7 +606,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         inner_html_end: usize,
         reader: &Reader<'html>,
     ) -> ControlFlow<()> {
-        crate::scah_trace!(
+        scah_trace!(
             self.out.trace,
             TraceEvent::CloseTag {
                 tag: name,
@@ -717,7 +717,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         for (index, element) in closing.drain(..).enumerate() {
             let depth = base_depth.saturating_add((total - index) as DepthSize);
             if named.is_none_or(|named| !element.name.eq_ignore_ascii_case(named)) {
-                crate::scah_trace!(
+                scah_trace!(
                     self.out.trace,
                     TraceEvent::ImpliedClose {
                         tag: element.name,

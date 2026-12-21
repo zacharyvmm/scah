@@ -121,10 +121,6 @@ pub mod debug;
 mod engine;
 mod output;
 mod parser;
-mod support;
-
-#[cfg(feature = "otel")]
-mod otel;
 
 pub use parser::XHtmlParser;
 pub use scah_html::{Attribute, Reader, XHtmlElement};

@@ -50,7 +50,7 @@ use std::borrow::Cow;
 
 use super::scopes::Scopes;
 use crate::XHtmlElement;
-use crate::output::Output;
+use crate::output::{Output, scah_trace};
 use scah_store::ElementId;
 
 /// Store writes made for one opened element.
@@ -420,7 +420,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
                     .matches_named_element_with_context(element, structural)
                 {
                     self.masks[CANDIDATES * words + word] &= !(1 << bit);
-                    crate::scah_trace!(
+                    scah_trace!(
                         out.trace,
                         crate::debug::TraceEvent::StepRejected {
                             selector: program.section(program.step_section(step)).source,
@@ -723,7 +723,7 @@ fn add_edge<'html, 'q: 'html>(
     element: &XHtmlElement<'html>,
 ) {
     out.store.add_edge(parent, row);
-    crate::scah_trace!(
+    scah_trace!(
         out.trace,
         crate::debug::TraceEvent::ElementSaved {
             section: section.index(),

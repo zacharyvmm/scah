@@ -9,13 +9,34 @@ use std::ops::Range;
 
 /// The store being filled, and the trace. The parser owns it and lends it
 /// to the matcher and capture, which save rows and content to the store and
-/// trace what they do with [`scah_trace!`](crate::scah_trace).
+/// trace what they do with [`scah_trace!`].
 #[derive(Debug)]
 pub(crate) struct Output<'html, 'query> {
     pub(crate) store: StoreBuilder<'html, 'query>,
     #[cfg(any(feature = "trace", test))]
     pub(crate) trace: TraceStore<'html, 'query>,
 }
+
+// Record a `TraceEvent` in `$trace`, a `TraceStore`, and with the `otel`
+// feature emit it to `tracing`. Without the `trace` feature (or `cfg(test)`)
+// it expands to nothing: neither argument is evaluated, so `$trace` may name
+// a field only traced builds have.
+#[cfg(any(feature = "trace", test))]
+macro_rules! scah_trace {
+    ($trace:expr, $event:expr) => {{
+        let event = $event;
+        #[cfg(feature = "otel")]
+        ::tracing::debug!(target: "scah::trace", ?event);
+        $trace.push(event);
+    }};
+}
+
+#[cfg(not(any(feature = "trace", test)))]
+macro_rules! scah_trace {
+    ($trace:expr, $event:expr) => {{}};
+}
+
+pub(crate) use scah_trace;
 
 impl<'html, 'query: 'html> Output<'html, 'query> {
     /// `store`, set up for the sections of `program`, and a trace with room
@@ -54,7 +75,7 @@ impl<'html, 'query: 'html> Output<'html, 'query> {
         };
         self.store
             .set_content(element_id, inner_html, raw_text, text);
-        crate::scah_trace!(self.trace, event);
+        scah_trace!(self.trace, event);
     }
 }
 
