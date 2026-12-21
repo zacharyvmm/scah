@@ -359,12 +359,6 @@ impl<'query> KeyValueAttributeSelection<'query> {
     }
 }
 
-impl<'query> From<&mut Reader<'query>> for AttributeSelection<'query> {
-    fn from(reader: &mut Reader<'query>) -> Self {
-        Self::try_from(reader).unwrap()
-    }
-}
-
 impl<'query> AttributeSelection<'query> {
     fn try_from(reader: &mut Reader<'query>) -> Result<Self, SelectorParseError> {
         let mut equal = false;
@@ -1241,12 +1235,6 @@ fn ends_identifier(next: Option<u8>) -> bool {
     })
 }
 
-impl<'a> From<&mut Reader<'a>> for ElementPredicate<'a> {
-    fn from(reader: &mut Reader<'a>) -> Self {
-        Self::try_from(reader).unwrap()
-    }
-}
-
 /// Pseudo-class names are identifiers. Escaped names are valid CSS that scah
 /// cannot decode, so they are unsupported rather than invalid; non-ASCII
 /// names are reported as unknown pseudo-classes by the caller.
@@ -1301,7 +1289,7 @@ mod tests {
     #[test]
     fn test_basic_element_selection() {
         let mut reader = Reader::new("element#id.class");
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
 
         assert_eq!(
             element,
@@ -1320,7 +1308,7 @@ mod tests {
     fn test_fully_detailed_element_selection() {
         let mut reader = Reader::new("element#id.class[selected=true]");
 
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
 
         assert_eq!(
             element,
@@ -1344,7 +1332,7 @@ mod tests {
     fn test_two_fully_detailed_element_selection() {
         let mut reader = Reader::new("element#id.class[href~=\"_blank\"][selected=true]");
 
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
 
         assert_eq!(
             element,
@@ -1396,7 +1384,7 @@ mod tests {
     #[test]
     fn test_multiple_classes_are_preserved() {
         let mut reader = Reader::new("a.blue.exit");
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
 
         assert_eq!(
             element,
@@ -1476,7 +1464,7 @@ mod tests {
     #[test]
     fn quoted_attribute_value_allows_equals() {
         let mut reader = Reader::new(r#"[data-x="a=b"]"#);
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
         let attr = &element.attributes.as_slice()[0];
         assert_eq!(attr.name, "data-x");
         assert_eq!(attr.value, Some("a=b"));
@@ -1492,7 +1480,7 @@ mod tests {
             (r#"[data-x="a$b"]"#, "a$b"),
         ] {
             let mut reader = Reader::new(selector);
-            let element = ElementPredicate::from(&mut reader);
+            let element = ElementPredicate::try_from(&mut reader).unwrap();
             let attr = &element.attributes.as_slice()[0];
             assert_eq!(attr.value, Some(expected_value), "{selector} should parse");
         }
@@ -1501,7 +1489,7 @@ mod tests {
     #[test]
     fn quoted_attribute_value_allows_closing_bracket_character() {
         let mut reader = Reader::new(r#"[data-x="a]b"]"#);
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
         let attr = &element.attributes.as_slice()[0];
         assert_eq!(attr.name, "data-x");
         assert_eq!(attr.value, Some("a]b"));
@@ -1510,7 +1498,7 @@ mod tests {
     #[test]
     fn quoted_attribute_value_allows_url_query_string() {
         let mut reader = Reader::new(r#"[href="https://example.com/search?q=test"]"#);
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
         let attr = &element.attributes.as_slice()[0];
         assert_eq!(attr.name, "href");
         assert_eq!(attr.value, Some("https://example.com/search?q=test"));
@@ -1521,7 +1509,7 @@ mod tests {
     #[test]
     fn attribute_selector_with_tab_around_equals_parses() {
         let mut reader = Reader::new("[data-x\t=\t\"value\"]");
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
         let attr = &element.attributes.as_slice()[0];
         assert_eq!(attr.name, "data-x");
         assert_eq!(attr.value, Some("value"));
@@ -1530,7 +1518,7 @@ mod tests {
     #[test]
     fn attribute_selector_with_newline_around_equals_parses() {
         let mut reader = Reader::new("[data-x\n=\n\"value\"]");
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
         let attr = &element.attributes.as_slice()[0];
         assert_eq!(attr.name, "data-x");
         assert_eq!(attr.value, Some("value"));
@@ -1539,7 +1527,7 @@ mod tests {
     #[test]
     fn attribute_selector_with_cr_around_equals_parses() {
         let mut reader = Reader::new("[data-x\r=\r\"value\"]");
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
         let attr = &element.attributes.as_slice()[0];
         assert_eq!(attr.name, "data-x");
         assert_eq!(attr.value, Some("value"));
@@ -1548,7 +1536,7 @@ mod tests {
     #[test]
     fn attribute_selector_with_form_feed_around_equals_parses() {
         let mut reader = Reader::new("[data-x\u{000C}=\u{000C}\"value\"]");
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
         let attr = &element.attributes.as_slice()[0];
         assert_eq!(attr.name, "data-x");
         assert_eq!(attr.value, Some("value"));
@@ -1558,7 +1546,7 @@ mod tests {
     fn attribute_selector_unquoted_value_with_css_whitespace_around_operator_parses() {
         // Unquoted value with tab around `=`.
         let mut reader = Reader::new("[data-x\t=\tvalue]");
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
         let attr = &element.attributes.as_slice()[0];
         assert_eq!(attr.name, "data-x");
         assert_eq!(attr.value, Some("value"));
@@ -1567,7 +1555,7 @@ mod tests {
     #[test]
     fn whitespace_inside_quoted_attribute_value_is_preserved() {
         let mut reader = Reader::new("[data-x=\"a   b\"]");
-        let element = ElementPredicate::from(&mut reader);
+        let element = ElementPredicate::try_from(&mut reader).unwrap();
         let attr = &element.attributes.as_slice()[0];
         assert_eq!(attr.name, "data-x");
         assert_eq!(attr.value, Some("a   b"));

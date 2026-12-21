@@ -13,51 +13,6 @@ pub enum Combinator {
     Namespace,   // `|`
 }
 
-impl Combinator {
-    fn next(reader: &mut Reader<'_>) -> Option<Self> {
-        match reader.peek()? {
-            b'>' => {
-                reader.skip();
-                Some(Self::Child)
-            }
-            b'+' => {
-                reader.skip();
-                Some(Self::NextSibling)
-            }
-            b'~' => {
-                reader.skip();
-                Some(Self::SubsequentSibling)
-            }
-            b'|' => {
-                reader.skip();
-                Some(Self::Namespace)
-            }
-            byte if is_css_whitespace(byte) => {
-                reader.skip();
-                Some(Self::Descendant)
-            }
-            _ => None,
-        }
-    }
-}
-
-impl<'a> Combinator {
-    pub fn try_from(reader: &mut Reader<'a>) -> Option<Self> {
-        let mut combinator: Option<Self> = None;
-        while let Some(next_combinator) = Combinator::next(reader) {
-            match combinator {
-                Option::None => combinator = Some(next_combinator),
-                Some(c) if c == Self::Descendant && next_combinator != Self::Descendant => {
-                    combinator = Some(next_combinator);
-                }
-                _ => (),
-            }
-        }
-
-        combinator
-    }
-}
-
 /// Where a compound selector sits in its complex selector. A sibling
 /// combinator needs a compound before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -709,96 +664,34 @@ mod tests {
         assert!(next_step(&mut reader, Later).unwrap().is_none());
     }
 
-    // ── Combinator::try_from tests ────────────────────────────────
-
     #[test]
-    fn combinator_try_from_space_is_descendant() {
-        let mut reader = Reader::new(" ");
-        assert_eq!(
-            Combinator::try_from(&mut reader),
-            Some(Combinator::Descendant)
-        );
-    }
+    fn parse_combinator_reads_one_combinator_and_its_whitespace() {
+        for (source, position, expected, end) in [
+            (" a", Later, Some(Combinator::Descendant), 1),
+            ("\ta", Later, Some(Combinator::Descendant), 1),
+            ("\na", Later, Some(Combinator::Descendant), 1),
+            ("\ra", Later, Some(Combinator::Descendant), 1),
+            ("\u{000C}a", Later, Some(Combinator::Descendant), 1),
+            ("a", First, Some(Combinator::Descendant), 0),
+            (" \t > a", Later, Some(Combinator::Child), 5),
+            ("+ a", Later, Some(Combinator::NextSibling), 2),
+            ("~a", Later, Some(Combinator::SubsequentSibling), 1),
+            (" \t ", Later, None, 3),
+        ] {
+            let mut reader = Reader::new(source);
+            let combinator = parse_combinator(&mut reader, position).unwrap();
+            assert_eq!(combinator, expected, "{source:?}");
+            assert_eq!(reader.get_position(), end, "{source:?}");
+        }
 
-    #[test]
-    fn combinator_try_from_tab_is_descendant() {
-        let mut reader = Reader::new("\t");
-        assert_eq!(
-            Combinator::try_from(&mut reader),
-            Some(Combinator::Descendant)
-        );
-    }
-
-    #[test]
-    fn combinator_try_from_newline_is_descendant() {
-        let mut reader = Reader::new("\n");
-        assert_eq!(
-            Combinator::try_from(&mut reader),
-            Some(Combinator::Descendant)
-        );
-    }
-
-    #[test]
-    fn combinator_try_from_cr_is_descendant() {
-        let mut reader = Reader::new("\r");
-        assert_eq!(
-            Combinator::try_from(&mut reader),
-            Some(Combinator::Descendant)
-        );
-    }
-
-    #[test]
-    fn combinator_try_from_form_feed_is_descendant() {
-        let mut reader = Reader::new("\u{000C}");
-        assert_eq!(
-            Combinator::try_from(&mut reader),
-            Some(Combinator::Descendant)
-        );
-    }
-
-    #[test]
-    fn combinator_try_from_whitespace_then_child_is_child() {
-        let mut reader = Reader::new(" \t > ");
-        assert_eq!(Combinator::try_from(&mut reader), Some(Combinator::Child));
-    }
-
-    #[test]
-    fn combinator_try_from_plus_is_next_sibling() {
-        let mut reader = Reader::new("+");
-        assert_eq!(
-            Combinator::try_from(&mut reader),
-            Some(Combinator::NextSibling)
-        );
-    }
-
-    #[test]
-    fn combinator_try_from_tilde_is_subsequent_sibling() {
-        let mut reader = Reader::new("~");
-        assert_eq!(
-            Combinator::try_from(&mut reader),
-            Some(Combinator::SubsequentSibling)
-        );
-    }
-
-    #[test]
-    fn combinator_try_from_pipe_is_namespace() {
-        let mut reader = Reader::new("|");
-        assert_eq!(
-            Combinator::try_from(&mut reader),
-            Some(Combinator::Namespace)
-        );
-    }
-
-    #[test]
-    fn combinator_try_from_vertical_tab_is_none() {
-        let mut reader = Reader::new("\u{000B}");
-        assert_eq!(Combinator::try_from(&mut reader), None);
-    }
-
-    #[test]
-    fn combinator_try_from_unknown_byte_is_none_and_unconsumed() {
-        let mut reader = Reader::new("x");
-        assert_eq!(Combinator::try_from(&mut reader), None);
-        assert_eq!(reader.peek(), Some(b'x'));
+        for (source, position, message) in [
+            ("+ a", First, "combinator '+' requires a preceding selector"),
+            ("~ a", First, "combinator '~' requires a preceding selector"),
+            ("| a", Later, "unsupported combinator '|'"),
+        ] {
+            let mut reader = Reader::new(source);
+            let error = parse_combinator(&mut reader, position).unwrap_err();
+            assert_eq!(error.message(), message, "{source:?}");
+        }
     }
 }
