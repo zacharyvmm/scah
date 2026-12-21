@@ -1,9 +1,9 @@
 #[cfg(feature = "trace")]
 use scah::debug;
 use scah::{
-    AnPlusB, Attribute, ClassSelections, ElementPredicate, LocalLogicalPredicate,
-    LocalSelectorList, LogicalPredicates, Query, QuerySpec, Save, Store, StructuralPredicate,
-    StructuralPredicates, parse, query,
+    AnPlusB, Attribute, ClassSelections, Combinator, ElementPredicate, LocalLogicalPredicate,
+    LocalSelectorList, LogicalPredicates, Query, QuerySectionId, QuerySpec, Save, Store,
+    StructuralPredicate, StructuralPredicates, parse, query,
 };
 const HTML: &str = r#"
 <!DOCTYPE html>
@@ -603,6 +603,41 @@ fn appended_scope_errors_count_from_the_start_of_the_selector() {
             assert_eq!(error.position(), position, "{selector:?}");
         }
     }
+}
+
+#[test]
+fn then_preserves_child_guard() {
+    let mut child = Query::all("a", Save::none()).unwrap();
+    child.states[0].guard = Combinator::Child;
+    let query = Query::all("main", Save::none())
+        .unwrap()
+        .then(|_| Ok([child]))
+        .unwrap()
+        .build();
+    let queries = [query];
+    let store = parse("<main><a></a><div><a></a></div></main>", &queries).unwrap();
+    let main = store.get("main").unwrap().next().unwrap();
+    assert_eq!(main.get("a").unwrap().count(), 1);
+}
+
+#[test]
+fn append_preserves_predicates_after_normalizing_each_alternative() {
+    let mut child = Query::all("b, :scope > a", Save::none()).unwrap();
+    let step = child.states.last_mut().unwrap();
+    let mut predicate = step.predicate().clone();
+    predicate.name = Some("span");
+    step.set_predicate(predicate);
+    let mut parent = Query::all("main", Save::none()).unwrap();
+    parent.append(QuerySectionId(0), child).unwrap();
+    let queries = [parent.build()];
+    let store = parse("<main><b></b><a></a><span></span></main>", &queries).unwrap();
+    let main = store.get("main").unwrap().next().unwrap();
+    let matches: Vec<_> = main
+        .get("b, :scope > a")
+        .unwrap()
+        .map(|el| el.name())
+        .collect();
+    assert_eq!(matches, ["b", "span"]);
 }
 
 #[test]

@@ -283,11 +283,9 @@ impl<'query> QueryBuilder<'query> {
         Ok(())
     }
 
-    /// Recompiles the root sections with the nested selector rules, where
-    /// `:scope` is the parent match. A root built by [`Query::all`] or
-    /// [`Query::first`] was compiled for the whole document; one built by
-    /// [`QueryFactory`] compiles to the same transitions again. Child
-    /// sections were already compiled as nested.
+    /// Validate each root as nested, but keep the caller's compiled guards
+    /// and predicates. Only a leading scope anchor can disappear when a
+    /// document path becomes nested. Factory paths already omit that step.
     fn into_nested(self) -> Result<Self, SelectorParseError> {
         let mut nested = Self {
             states: Vec::with_capacity(self.states.len()),
@@ -297,23 +295,24 @@ impl<'query> QueryBuilder<'query> {
         // Sections lay out their alternatives back to back, in section order.
         let mut states = self.states.into_iter();
         for (section, ranges) in self.selection.into_iter().zip(self.alternatives) {
-            let paths = match section.parent {
-                Some(_) => ranges
-                    .iter()
-                    .map(|range| {
-                        let path_length = range.end.index() - range.start.index();
-                        states.by_ref().take(path_length).collect()
-                    })
-                    .collect(),
-                None => {
-                    let skipped: usize = ranges
-                        .iter()
-                        .map(|range| range.end.index() - range.start.index())
-                        .sum();
-                    states.by_ref().take(skipped).for_each(drop);
-                    Transition::compile_selector_list(section.source, SelectorScope::Nested)?
+            let mut paths: Vec<Vec<_>> = ranges
+                .into_iter()
+                .map(|range| {
+                    let len = range.end.index() - range.start.index();
+                    states.by_ref().take(len).collect()
+                })
+                .collect();
+            if section.parent.is_none() {
+                let scoped =
+                    Transition::compile_selector_list(section.source, SelectorScope::Nested)?;
+                for (path, normalized) in paths.iter_mut().zip(scoped) {
+                    // Compare per alternative. A second :scope after an
+                    // anchor is an ordinary step, even in a factory path.
+                    if path.len() == normalized.len() + 1 {
+                        path.remove(0);
+                    }
                 }
-            };
+            }
             let id = nested.push_section(
                 section.source,
                 section.save,

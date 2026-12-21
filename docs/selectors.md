@@ -87,9 +87,10 @@ rejects the selector.
 - Selector lists inside functional pseudo-classes nest at most
   `MAX_SELECTOR_NESTING_DEPTH` (32) levels deep.
 - `:scope` is supported only as a standalone leading anchor, as in
-  `:scope > a`. A leading standalone or compound `:scope` (such as `:scope`
-  or `:scope.card`) is rejected; a later `:scope` in a nested selector (such
-  as `:scope :scope` or `:scope :scope.foo`) matches nothing.
+  `:scope > a`. In a nested query, an alternative consisting only of
+  `:scope` is rejected, as is a compound anchor such as `:scope.card`.
+  A later `:scope` in a nested selector (such as `:scope :scope` or
+  `:scope :scope.foo`) matches nothing.
 
 ## Errors
 
