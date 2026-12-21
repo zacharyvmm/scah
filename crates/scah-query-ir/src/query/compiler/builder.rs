@@ -1,6 +1,8 @@
 use super::SelectorParseError;
 use super::query::{Query, QuerySection, QuerySectionId, TransitionId};
-use super::transition::{SelectorScope, Transition};
+use super::transition::{
+    NESTED_NEXT_SIBLING, NESTED_SUBSEQUENT_SIBLING, SelectorScope, Transition,
+};
 
 /// Controls which pieces of content to capture for matched elements.
 ///
@@ -303,28 +305,63 @@ impl<'query> QueryBuilder<'query> {
                 })
                 .collect();
             if section.parent.is_none() {
-                let scoped =
-                    Transition::compile_selector_list(section.source, SelectorScope::Nested)?;
                 let document =
                     Transition::compile_selector_list(section.source, SelectorScope::Document).ok();
-                for (index, (path, normalized)) in paths.iter_mut().zip(scoped).enumerate() {
-                    // A factory path can already have its source anchor
-                    // removed. Predicate edits can also introduce an anchor
-                    // where the source had none.
-                    let source_anchor = document
+                for (index, path) in paths.iter_mut().enumerate() {
+                    // Factory paths have already removed the source anchor.
+                    // Inspect compiled predicates only on document paths, so
+                    // edits can both introduce and remove an anchor.
+                    let already_normalized = document
                         .as_ref()
                         .and_then(|paths| paths.get(index))
-                        .and_then(|path| path.first())
-                        .is_some_and(Transition::is_scope_anchor);
-                    if path.first().is_some_and(Transition::is_scope_anchor)
-                        && (path.len() > normalized.len() || !source_anchor)
+                        .is_some_and(|source| path.len() < source.len());
+                    if already_normalized {
+                        continue;
+                    }
+                    let Some(first) = path.first() else { continue };
+                    let has_scope = first
+                        .predicate()
+                        .structural
+                        .as_slice()
+                        .iter()
+                        .any(|predicate| matches!(predicate, crate::StructuralPredicate::Scope));
+                    let error = if has_scope && !first.is_bare_scope() {
+                        Some(SelectorParseError::new(
+                            "compound :scope anchors are not supported",
+                            0,
+                        ))
+                    } else if first.is_scope_anchor() && path.len() == 1 {
+                        Some(SelectorParseError::new(
+                            "terminal :scope selectors are not supported",
+                            0,
+                        ))
+                    } else if first.is_scope_anchor()
+                        && path[1].guard == crate::Combinator::NextSibling
                     {
-                        if path.len() == 1 {
-                            return Err(SelectorParseError::new(
-                                "terminal :scope selectors are not supported",
-                                0,
-                            ));
-                        }
+                        Some(SelectorParseError::unsupported(NESTED_NEXT_SIBLING, 0))
+                    } else if first.is_scope_anchor()
+                        && path[1].guard == crate::Combinator::SubsequentSibling
+                    {
+                        Some(SelectorParseError::unsupported(
+                            NESTED_SUBSEQUENT_SIBLING,
+                            0,
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some(error) = error {
+                        let located = match Transition::compile_selector_list(
+                            section.source,
+                            SelectorScope::Nested,
+                        ) {
+                            Err(source_error) if source_error.message() == error.message() => {
+                                source_error
+                            }
+                            _ => error,
+                        };
+                        return Err(located);
+                    }
+                    if first.is_scope_anchor() {
                         path.remove(0);
                     }
                 }
@@ -766,6 +803,29 @@ mod tests {
             error.message(),
             "terminal :scope selectors are not supported"
         );
+        assert_eq!(parent.build().states.len(), 1);
+    }
+
+    #[test]
+    fn append_accepts_source_scope_anchor_removed_by_predicate_edit() {
+        let name = Query::all("a", Save::none()).unwrap();
+        let mut child = Query::all(":scope", Save::none()).unwrap();
+        child.states[0].set_predicate(name.states[0].predicate().clone());
+
+        let mut parent = Query::all("main", Save::none()).unwrap();
+        parent.append(QuerySectionId(0), child).unwrap();
+        assert_eq!(parent.build().states.len(), 2);
+    }
+
+    #[test]
+    fn append_rejects_compound_scope_anchor_introduced_by_predicate_edit() {
+        let scope = Query::all(":scope.foo", Save::none()).unwrap();
+        let mut child = Query::all("a", Save::none()).unwrap();
+        child.states[0].set_predicate(scope.states[0].predicate().clone());
+
+        let mut parent = Query::all("main", Save::none()).unwrap();
+        let error = parent.append(QuerySectionId(0), child).unwrap_err();
+        assert_eq!(error.message(), "compound :scope anchors are not supported");
         assert_eq!(parent.build().states.len(), 1);
     }
 

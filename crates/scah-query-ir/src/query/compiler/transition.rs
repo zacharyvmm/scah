@@ -508,7 +508,7 @@ impl<'query> Transition<'query> {
         Ok(paths)
     }
 
-    fn is_bare_scope(&self) -> bool {
+    pub(super) fn is_bare_scope(&self) -> bool {
         let predicate = &self.predicate;
         matches!(
             predicate.structural.as_slice(),
