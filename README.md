@@ -125,6 +125,26 @@ examples:
 [.NET](https://github.com/zacharyvmm/scah/blob/main/crates/bindings/scah-csharp/README.md),
 [C and C++](https://github.com/zacharyvmm/scah/blob/main/crates/bindings/scah-c/README.md).
 
+## Multiple selectors on one page
+
+Pass independent queries to the same `parse` call so scah scans the page
+once. Each query keeps its own matches in document order. Use `query(i)`
+to read the results for the query at index `i`.
+
+```rust
+use scah::{Query, Save, parse};
+
+let html = "<h1>Guide</h1><a href='/start'>Start</a><a href='/help'>Help</a>";
+let queries = [
+    Query::first("h1", Save::only_text())?.build(),
+    Query::all("a[href]", Save::none())?.build(),
+];
+let store = parse(html, &queries)?;
+assert_eq!(store.query(0).unwrap().next().unwrap().text(), Some("Guide"));
+assert_eq!(store.query(1).unwrap().count(), 2);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Structured extraction
 
 Child queries added with `.then()` run inside each match of their parent, so

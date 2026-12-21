@@ -173,5 +173,59 @@ fn bench_spec_links(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_spec_links);
+/// Extract the same outline and definition markup in one pass or one pass
+/// per selector. Both cases build the queries outside the timed loop.
+fn bench_spec_query_batch(c: &mut Criterion) {
+    let html = support::load_bench_data(SPEC_HTML_FILE);
+    let selectors = [
+        "title",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "figcaption",
+        "caption",
+        "dt",
+        "th",
+        "dfn",
+    ];
+    let queries = selectors.map(|selector| {
+        Query::all(selector, Save::only_inner_html())
+            .unwrap()
+            .build()
+    });
+
+    let together = parse(&html, &queries).unwrap();
+    for (index, query) in queries.iter().enumerate() {
+        let alone = parse(&html, std::slice::from_ref(query)).unwrap();
+        assert!(
+            together
+                .query(index)
+                .unwrap()
+                .map(|e| e.inner_html())
+                .eq(alone.query(0).unwrap().map(|e| e.inner_html())),
+            "different results for {}",
+            selectors[index]
+        );
+    }
+    drop(together);
+
+    let mut group = c.benchmark_group("whatwg_query_batch");
+    group.sample_size(10);
+    group.bench_function("separate", |b| {
+        b.iter(|| {
+            for query in &queries {
+                black_box(parse(black_box(&html), std::slice::from_ref(query)).unwrap());
+            }
+        })
+    });
+    group.bench_function("together", |b| {
+        b.iter(|| black_box(parse(black_box(&html), &queries).unwrap()))
+    });
+    group.finish();
+}
+
+criterion_group!(benches, bench_spec_links, bench_spec_query_batch);
 criterion_main!(benches);

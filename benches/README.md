@@ -33,6 +33,15 @@ The WHATWG scenario parses a local copy of the HTML specification:
 just download-html-spec-bench
 ```
 
+To measure the cost of scanning the same page for twelve independent
+selectors, run the query batching comparison. It checks that each selector
+returns the same inner HTML in the same order, then times twelve separate
+parses and one combined parse. Both cases reuse the queries.
+
+```bash
+cargo bench -p scah-benches --bench speed_bench_spec_all_links -- whatwg_query_batch
+```
+
 Run a single Rust comparison while iterating:
 
 ```bash
