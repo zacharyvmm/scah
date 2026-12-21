@@ -14,7 +14,7 @@
 
 use crate::ElementId;
 #[cfg(any(feature = "trace", test))]
-use crate::{ParseError, Program, QuerySpec, Store};
+use crate::{ParseError, Program, QuerySpec, Store, WITH_TEXT_CAPTURE};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -33,10 +33,9 @@ pub fn parse_traced<'a: 'query, 'html: 'query, 'query: 'html, Q>(
 where
     Q: QuerySpec<'query>,
 {
-    crate::run_traced(
+    crate::run_traced::<WITH_TEXT_CAPTURE>(
         html,
         std::borrow::Cow::Owned(Program::compile(queries)),
-        true,
         None,
     )
 }

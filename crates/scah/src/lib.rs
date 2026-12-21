@@ -211,7 +211,7 @@ pub mod bench_internals {
     #[cfg(feature = "bench-internals")]
     pub use crate::capture::TextPathStats;
     #[cfg(feature = "simd-bench-internals")]
-    use crate::{ParseError, Program, QuerySpec, Store};
+    use crate::{ParseError, Program, QuerySpec, Store, WITH_TEXT_CAPTURE};
     #[cfg(feature = "simd-bench-internals")]
     use scah_html::BlockClassifier;
     #[cfg(feature = "simd-bench-internals")]
@@ -261,10 +261,9 @@ pub mod bench_internals {
             IndexingStrategy::Rolling => Some(IndexingMode::Rolling),
             IndexingStrategy::Tape => Some(IndexingMode::ForcedTape),
         };
-        crate::run(
+        crate::run::<WITH_TEXT_CAPTURE>(
             html,
             std::borrow::Cow::Owned(Program::compile(queries)),
-            true,
             indexing_mode,
         )
     }
@@ -353,7 +352,7 @@ pub fn parse<'a: 'query, 'html: 'query, 'query: 'html, Q>(
 where
     Q: QuerySpec<'query>,
 {
-    run(html, Cow::Owned(Program::compile(queries)), true, None)
+    run::<WITH_TEXT_CAPTURE>(html, Cow::Owned(Program::compile(queries)), None)
 }
 
 /// Parse with queries compiled once by [`Program::compile`].
@@ -385,13 +384,13 @@ pub fn parse_compiled<'html, 'query: 'html>(
     html: &'html str,
     program: &'query Program<'query>,
 ) -> Result<Store<'html, 'query>, ParseError> {
-    run(html, Cow::Borrowed(program), true, None)
+    run::<WITH_TEXT_CAPTURE>(html, Cow::Borrowed(program), None)
 }
 
 /// Parse queries that do not request raw or normalized text.
 ///
 /// This entry point references only the no-capture parser specialization, so
-/// link-time optimization can discard entity decoding and text normalization.
+/// link-time optimization can discard text decoding and normalization.
 pub fn parse_without_text_capture<'a: 'query, 'html: 'query, 'query: 'html, Q>(
     html: &'html str,
     queries: &'a [Q],
@@ -399,7 +398,7 @@ pub fn parse_without_text_capture<'a: 'query, 'html: 'query, 'query: 'html, Q>(
 where
     Q: QuerySpec<'query>,
 {
-    run(html, Cow::Owned(Program::compile(queries)), false, None)
+    run::<WITHOUT_TEXT_CAPTURE>(html, Cow::Owned(Program::compile(queries)), None)
 }
 
 /// [`parse_without_text_capture`] with a compiled [`Program`].
@@ -407,54 +406,55 @@ pub fn parse_compiled_without_text_capture<'html, 'query: 'html>(
     html: &'html str,
     program: &'query Program<'query>,
 ) -> Result<Store<'html, 'query>, ParseError> {
-    run(html, Cow::Borrowed(program), false, None)
+    run::<WITHOUT_TEXT_CAPTURE>(html, Cow::Borrowed(program), None)
 }
 
-/// Parse `html` with a compiled program. `capture` is false for the
-/// `*_without_text_capture` entry points, which reject text-saving queries.
-fn run<'html, 'query: 'html>(
+/// The `TEXT_CAPTURE` argument of [`run`]: whether text-saving queries are
+/// accepted. Without it, only the no-capture parse loop is referenced.
+const WITH_TEXT_CAPTURE: bool = true;
+const WITHOUT_TEXT_CAPTURE: bool = false;
+
+/// Parse `html` with a compiled program.
+fn run<'html, 'query: 'html, const TEXT_CAPTURE: bool>(
     html: &'html str,
     program: Cow<'query, Program<'query>>,
-    capture: bool,
     indexing_mode: Option<scah_html::IndexingMode>,
 ) -> Result<Store<'html, 'query>, ParseError> {
-    let parser = parse_document(html, program, capture, indexing_mode)?;
+    let parser = parse_document::<TEXT_CAPTURE>(html, program, indexing_mode)?;
     checked(parser.finish())
 }
 
 /// [`run`], also returning the trace of the parse.
 #[cfg(any(feature = "trace", test))]
-fn run_traced<'html, 'query: 'html>(
+fn run_traced<'html, 'query: 'html, const TEXT_CAPTURE: bool>(
     html: &'html str,
     program: Cow<'query, Program<'query>>,
-    capture: bool,
     indexing_mode: Option<scah_html::IndexingMode>,
 ) -> Result<(Store<'html, 'query>, debug::TraceStore<'html, 'query>), ParseError> {
-    let parser = parse_document(html, program, capture, indexing_mode)?;
+    let parser = parse_document::<TEXT_CAPTURE>(html, program, indexing_mode)?;
     let (store, trace) = parser.finish_traced();
     Ok((checked(store)?, trace))
 }
 
 /// A parser that read all of `html`, ready to finish.
-fn parse_document<'html, 'query: 'html>(
+fn parse_document<'html, 'query: 'html, const TEXT_CAPTURE: bool>(
     html: &'html str,
     program: Cow<'query, Program<'query>>,
-    capture: bool,
     indexing_mode: Option<scah_html::IndexingMode>,
 ) -> Result<XHtmlParser<'html, 'query>, ParseError> {
-    check_limits(html, &program, capture)?;
+    check_limits(html, &program, TEXT_CAPTURE)?;
     let query_count = program.root_sections().len();
     // Parses that can stop early do not reserve result rows for the whole input.
     let capacity = (!program.features().all_roots_first).then_some(html.len());
     let mut parser = XHtmlParser::from_program(program, capacity, indexing_mode);
     let mut reader = Reader::new(html);
     parser.trace_parse_started(html.len(), query_count);
-    parser.run(&mut reader);
-
-    match parser.take_parse_error() {
-        Some(err) => Err(err),
-        None => Ok(parser),
+    if TEXT_CAPTURE {
+        parser.run(&mut reader)?;
+    } else {
+        parser.run_without_text_capture(&mut reader)?;
     }
+    Ok(parser)
 }
 
 /// `store`, unless a text range or an attribute index did not fit in it.
@@ -467,11 +467,11 @@ fn checked<'html, 'query: 'html>(
     Ok(store)
 }
 
-fn check_limits(html: &str, program: &Program<'_>, capture: bool) -> Result<(), ParseError> {
+fn check_limits(html: &str, program: &Program<'_>, text_capture: bool) -> Result<(), ParseError> {
     if program.root_sections().is_empty() {
         return Err(ParseError::EmptyQueries);
     }
-    if !capture && program.features().text.any() {
+    if !text_capture && program.features().text.any() {
         return Err(ParseError::TextCaptureRequired);
     }
     if html.len() >= u32::MAX as usize {
@@ -501,7 +501,7 @@ mod tests {
             Some(IndexingMode::ForcedTape),
         ] {
             let program = Cow::Owned(Program::compile(queries));
-            let (_, trace) = run_traced(html, program, true, mode).unwrap();
+            let (_, trace) = run_traced::<WITH_TEXT_CAPTURE>(html, program, mode).unwrap();
             assert_eq!(events(&trace), events(&expected), "{mode:?}");
         }
     }
