@@ -538,10 +538,10 @@ mod tests {
         let queries = &[query];
         let store = parse(&html, queries).unwrap();
 
-        // Early-exit path uses XHtmlParser::new → Store::default()
-        // which creates empty arenas. After parsing one match, capacity
-        // should be driven by Vec growth (~4-8), not the full document
-        // length (capacity path would reserve html_len / 48 ≈ 5k+).
+        // A parse that can stop early gets no capacity hint and starts from
+        // an empty store, so its row capacity follows the rows it saved
+        // (~4-8), not the input length (the hint would reserve html_len / 48
+        // ≈ 5k+ rows).
         let capacity_path_reservation = html_len / 48;
         assert!(
             store.row_capacity() < capacity_path_reservation,
@@ -572,13 +572,13 @@ mod tests {
         let queries = &[query];
         let store = parse(&html, queries).unwrap();
 
-        // .all() queries don't have exit_at_section_end → uses capacity path.
+        // An `all` query reads the whole input, so the parse reserves rows for it.
         assert!(
             store.row_capacity() > 0,
             "non-early-exit parse must preallocate element arena"
         );
 
-        // Text buffers should NOT be reserved when Save::none().
+        // The text tapes are never reserved upfront, and Save::none writes no text.
         assert_eq!(
             store.text_tapes().raw_text.capacity(),
             0,
@@ -606,17 +606,24 @@ mod tests {
     }
 
     #[test]
-    fn parse_with_save_text_reserves_text_buffer() {
+    fn parse_with_save_text_grows_only_the_text_tape() {
         let html = "<div>text content here</div>".repeat(5_000);
 
         let query = Query::all("div", Save::only_text()).unwrap().build();
         let queries = &[query];
         let store = parse(&html, queries).unwrap();
 
-        // Normalized text should be preallocated when saving text.
+        // Neither tape is reserved upfront: the normalized one grows as the
+        // saved text is written, and the raw one, which no query saves, stays
+        // empty.
         assert!(
             store.text_tapes().text.capacity() > 0,
-            "normalized-text buffer must be preallocated when queries need text"
+            "normalized-text tape must hold the saved text"
+        );
+        assert_eq!(
+            store.text_tapes().raw_text.capacity(),
+            0,
+            "raw-text tape must stay unallocated when no query saves raw text"
         );
     }
 
@@ -625,6 +632,8 @@ mod tests {
         let html = "<div id=\"hit\">important text</div>".to_string()
             + &"<span>filler</span>".repeat(1_000);
 
+        // A parse that can stop early starts from an empty store, so the
+        // text tape grows from nothing.
         let query = Query::first("#hit", Save::only_text()).unwrap().build();
         let queries = &[query];
         let store = parse(&html, queries).unwrap();
@@ -632,9 +641,6 @@ mod tests {
         let hits: Vec<_> = store.get("#hit").unwrap().collect();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].text(), Some("important text"));
-
-        // Early-exit with XHtmlParser::new uses Store::default() with no
-        // preallocation, but matches are still recorded correctly.
     }
 
     #[test]

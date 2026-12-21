@@ -35,7 +35,7 @@ use columns::{ColumnPlan, Columns, RowHead, Span};
 pub use element::{Attributes, ElementRef, Elements};
 pub use field::{Buffer, Field};
 pub use id::ElementId;
-pub use text::{TextStore, TextTape, trim_collapsed_range};
+pub use text::{TextStore, TextTape};
 
 /// A query section, as the store needs to know it: the selector its
 /// results are looked up by, the section whose rows they are listed under,
@@ -255,10 +255,9 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
     /// using the default [`CapacityOptions`].
     ///
     /// By default this reserves capacity for **both** text representations
-    /// (`raw_text` and normalized `text`). scah's query-aware
+    /// (`raw_text` and normalized `text`). scah's
     /// [`parse`](https://docs.rs/scah/latest/scah/fn.parse.html) reserves
-    /// only the representations required by the supplied queries via
-    /// [`CapacityOptions`].
+    /// neither, because its tapes only hold the text its queries save.
     ///
     /// This is the non-breaking public API. For advanced tuning (e.g.
     /// skipping text-content reservation or adjusting element/attribute
@@ -282,14 +281,14 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
     ///
     /// Every divisor is clamped to at least 1 to avoid division by zero.
     pub fn with_capacity_options(capacity: usize, options: CapacityOptions) -> Self {
-        Self::with_capacity_requirements(capacity, options, true, true)
+        let reserve_attributes = true;
+        Self::with_capacity_requirements(capacity, options, reserve_attributes)
     }
 
     fn with_capacity_requirements(
         capacity: usize,
         options: CapacityOptions,
         reserve_attributes: bool,
-        reserve_text_buffers: bool,
     ) -> Self {
         let element_divisor = options.element_bytes_per_slot.max(1);
         let attribute_divisor = options.attribute_bytes_per_slot.max(1);
@@ -301,10 +300,10 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
         let mut buffers = spare::take().unwrap_or_default();
         buffers.columns.rows.reserve(element_slots);
         buffers.columns.reserved_rows = element_slots;
-        if reserve_text_buffers && options.reserve_raw_text {
+        if options.reserve_raw_text {
             buffers.text.raw_text.reserve(capacity);
         }
-        if reserve_text_buffers && options.reserve_text {
+        if options.reserve_text {
             buffers.text.text.reserve(capacity);
         }
         if reserve_attributes {
@@ -818,21 +817,14 @@ pub struct StoreBuilder<'html, 'query> {
 impl<'html, 'query: 'html> StoreBuilder<'html, 'query> {
     /// A builder whose store reserves room for an input of `capacity` bytes
     /// like [`Store::with_capacity_options`], but reserves the attribute
-    /// columns only if `reserve_attributes`, and the text tapes only if
-    /// `reserve_text_buffers`.
+    /// columns only if `reserve_attributes`.
     pub fn with_capacity_requirements(
         capacity: usize,
         options: CapacityOptions,
         reserve_attributes: bool,
-        reserve_text_buffers: bool,
     ) -> Self {
         Self {
-            store: Store::with_capacity_requirements(
-                capacity,
-                options,
-                reserve_attributes,
-                reserve_text_buffers,
-            ),
+            store: Store::with_capacity_requirements(capacity, options, reserve_attributes),
         }
     }
 

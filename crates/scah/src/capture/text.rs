@@ -4,6 +4,7 @@ use scah_html::entities::{
 };
 use scah_html::{DepthSize, TextTagFlags};
 use scah_store::TextTape;
+use std::ops::Range;
 
 /// Whether a saved element's normalized range should trim collapsible edges.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -428,7 +429,7 @@ fn apply_separator(tape: &mut TextTape, separator: PendingSeparator) {
             let Some(last) = tape.last_byte() else {
                 return;
             };
-            if matches!(last, b' ' | b'\t' | b'\n') {
+            if is_separator(last) {
                 return;
             }
             tape.push_byte(b' ');
@@ -454,6 +455,37 @@ fn apply_separator(tape: &mut TextTape, separator: PendingSeparator) {
             }
         }
     }
+}
+
+/// Whether `byte` is one of the separators [`apply_separator`] writes.
+#[inline]
+fn is_separator(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n')
+}
+
+/// `range` of the normalized tape without the separators at its edges.
+///
+/// Edge separators belong to the text around the element, but the tape is
+/// append-only, so the range is narrowed instead. Not for
+/// [`TextEdgePolicy::Preserve`] ranges, whose edge whitespace is content.
+#[inline]
+pub(crate) fn trim_collapsed_range(tape: &TextTape, range: Range<usize>) -> Range<usize> {
+    let bytes = tape.as_bytes();
+    if range.start >= range.end || range.end > bytes.len() {
+        return range.start..range.start;
+    }
+
+    let mut start = range.start;
+    let mut end = range.end;
+
+    while start < end && is_separator(bytes[start]) {
+        start += 1;
+    }
+    while end > start && is_separator(bytes[end - 1]) {
+        end -= 1;
+    }
+
+    start..end
 }
 
 /// Compact per-element normalized text behavior recorded on the open stack.
@@ -605,6 +637,20 @@ mod tests {
         apply_separator(&mut tape, PendingSeparator::Tab);
         apply_separator(&mut tape, PendingSeparator::Tab);
         assert_eq!(tape.slice(0..tape.len()), "A\t\t");
+    }
+
+    #[test]
+    fn trim_collapsed_range_strips_edges() {
+        let mut tape = TextTape::new();
+        tape.push_str("\nA  B\t\n");
+        assert_eq!(trim_collapsed_range(&tape, 0..tape.len()), 1..5);
+        assert_eq!(tape.slice(1..5), "A  B");
+    }
+
+    #[test]
+    fn trim_empty_stays_empty() {
+        let tape = TextTape::new();
+        assert_eq!(trim_collapsed_range(&tape, 0..0), 0..0);
     }
 
     #[test]
