@@ -80,7 +80,8 @@ breaking change). Rust code that reads results needs the changes in
 - `StepPlan::first: bool` is replaced by `StepPlan::kind: SelectionKind`, so
   `plan.first` becomes `plan.kind == SelectionKind::First`. The unused
   `Program::transition`, `Program::has_children` (use `StepPlan::has_children`),
-  and `Program::step_count` are removed. ([#183])
+  and `Program::step_count` are removed, along with the `program::bits` helpers
+  `clear`, `intersects`, `and_assign`, and `and_not_assign`. ([#183])
 - `LazyQueryBuilder::to_query`, which panicked on an invalid selector, is
   removed. Call `try_to_query`, whose safety contract is now documented.
   ([#163])
