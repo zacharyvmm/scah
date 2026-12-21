@@ -162,6 +162,8 @@ breaking change). Rust code that reads results needs the changes in
   parsing documents with no matches is about 14% faster. ([#94], [#95])
 - Tag names are resolved once per tag to a one-byte id that drives parser,
   text, and selector lookups. ([#96])
+- The parser reads quoted assignments such as `href="/about"` in one step
+  after reading the attribute name.
 - Saved elements are stored as columns of 32-bit spans, one per saved field,
   and a column exists only if some query saves that field. Attributes are two
   columns of key and value spans, `class` and `id` included, so an element

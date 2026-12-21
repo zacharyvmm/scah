@@ -213,7 +213,21 @@ impl<'html> XHtmlElement<'html> {
                         // A dangling `=` with no pending key (malformed input
                         // such as `key=a=b`) is ignored rather than panicking.
                         assign = false;
-                        key = Some(string_value);
+                        // Consume the common key="value" form without
+                        // returning to the token loop for '=' and the value.
+                        if let Some(value) = ElementAttributeToken::quoted_assignment(reader) {
+                            self.add_parsed_attribute(
+                                Attribute {
+                                    key: string_value,
+                                    value: Some(value),
+                                },
+                                attribute_tape,
+                                interest,
+                                start_len,
+                            );
+                        } else {
+                            key = Some(string_value);
+                        }
                     }
                     Some(k) => {
                         if assign {
