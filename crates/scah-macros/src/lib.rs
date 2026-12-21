@@ -6,36 +6,27 @@
 //! This crate is an implementation detail of scah and has no stability
 //! guarantees of its own; use scah instead.
 
+use std::ops::Range;
+
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use scah_query_ir::{
-    AttributeCaseSensitivity, AttributeSelectionKind, Combinator, ElementPredicate,
-    LocalLogicalPredicate, Query, QueryBuilder, QueryFactory, QuerySection, Save, SelectionKind,
-    StructuralPredicate, Transition,
+    AnPlusB, AttributeCaseSensitivity, AttributeSelectionKind, Combinator, ElementPredicate,
+    LocalLogicalPredicate, Query, QueryBuilder, QueryFactory, QuerySection, QuerySectionId, Save,
+    SelectionKind, StructuralPredicate, Transition, TransitionId,
 };
 use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
 use syn::{Expr, LitStr, Result, Token, braced, parenthesized};
 
 // Documented on its re-export, `scah::query!`, where the examples can run.
 #[proc_macro]
 pub fn query(input: TokenStream) -> TokenStream {
-    let parsed = syn::parse_macro_input!(input as QueryDsl);
-    match expand_query(&parsed.root) {
-        Ok(tokens) => tokens.into(),
-        Err(err) => err.to_compile_error().into(),
-    }
-}
-
-struct QueryDsl {
-    root: QueryNode,
-}
-
-impl Parse for QueryDsl {
-    fn parse(input: ParseStream<'_>) -> Result<Self> {
-        Ok(Self {
-            root: input.parse()?,
-        })
+    let root = syn::parse_macro_input!(input as QueryNode);
+    match build_query(&root) {
+        Ok(query) => emit_static_query(&query).into(),
+        Err(error) => error.to_compile_error().into(),
     }
 }
 
@@ -60,15 +51,9 @@ impl Parse for QueryNode {
             input.parse::<Token![=>]>()?;
             let children_content;
             braced!(children_content in input);
-            let mut children = Vec::new();
-            while !children_content.is_empty() {
-                children.push(children_content.parse()?);
-                if children_content.is_empty() {
-                    break;
-                }
-                children_content.parse::<Token![,]>()?;
-            }
-            children
+            Punctuated::<QueryNode, Token![,]>::parse_terminated(&children_content)?
+                .into_iter()
+                .collect()
         } else {
             Vec::new()
         };
@@ -140,187 +125,118 @@ fn parse_save_expr(expr: &Expr) -> Result<Save> {
         .iter()
         .map(|s| s.ident.to_string())
         .collect();
-    match segments.as_slice() {
-        [save, method] => match [save.as_str(), method.as_str()] {
-            ["Save", "all"] => Ok(Save::all()),
-            ["Save", "none"] => Ok(Save::none()),
-            ["Save", "only_inner_html"] => Ok(Save::only_inner_html()),
-            ["Save", "name_only"] => Ok(Save::name_only()),
-            ["Save", "only_raw_text"] => Ok(Save::only_raw_text()),
-            ["Save", "only_text"] => Ok(Save::only_text()),
-            #[allow(deprecated)]
-            ["Save", "only_text_content"] => Ok(Save::only_text_content()),
-            _ => Err(syn::Error::new_spanned(
+    let constructor = match segments.as_slice() {
+        [type_name, constructor] if type_name == "Save" => constructor.as_str(),
+        _ => {
+            return Err(syn::Error::new_spanned(
                 expr,
-                "unsupported save expression in query!",
-            )),
-        },
+                "unsupported save expression in query! (expected `Save::<constructor>()`)",
+            ));
+        }
+    };
+    match constructor {
+        "all" => Ok(Save::all()),
+        "none" => Ok(Save::none()),
+        "only_inner_html" => Ok(Save::only_inner_html()),
+        "name_only" => Ok(Save::name_only()),
+        "only_raw_text" => Ok(Save::only_raw_text()),
+        "only_text" => Ok(Save::only_text()),
+        #[allow(deprecated)]
+        "only_text_content" => Ok(Save::only_text_content()),
         _ => Err(syn::Error::new_spanned(
             expr,
-            "unsupported save expression in query! (too many segments)",
+            "unsupported save expression in query!",
         )),
     }
 }
 
-fn compile_node<'a>(node: &'a QueryNode, scoped: bool) -> Result<QueryBuilder<'a>> {
-    let selector = Box::leak(node.selector.value().into_boxed_str());
-    let factory = QueryFactory {};
-    let mut builder = match (scoped, node.kind) {
-        (false, SelectionKind::All) => Query::all(selector, node.save),
-        (false, SelectionKind::First) => Query::first(selector, node.save),
-        (true, SelectionKind::All) => factory.all(selector, node.save),
-        (true, SelectionKind::First) => factory.first(selector, node.save),
-    }
-    .map_err(|err| syn::Error::new(node.selector.span(), err.to_string()))?;
+fn build_query(root: &QueryNode) -> Result<Query<'static>> {
+    // `compile_node` already puts each error on the selector it came from.
+    let builder = compile_node(root, Placement::Root)?;
+    Ok(builder.build())
+}
 
-    let current_index = scah_query_ir::QuerySectionId(builder.selection.len() - 1);
+#[derive(Clone, Copy)]
+enum Placement {
+    Root,
+    Nested,
+}
+
+fn compile_node(node: &QueryNode, placement: Placement) -> Result<QueryBuilder<'static>> {
+    // The IR borrows its selector, and the macro only lives for one
+    // expansion, so leaking the literal's text is cheaper than owning it.
+    let selector: &'static str = Box::leak(node.selector.value().into_boxed_str());
+    let mut builder = match (placement, node.kind) {
+        (Placement::Root, SelectionKind::All) => Query::all(selector, node.save),
+        (Placement::Root, SelectionKind::First) => Query::first(selector, node.save),
+        (Placement::Nested, SelectionKind::All) => QueryFactory {}.all(selector, node.save),
+        (Placement::Nested, SelectionKind::First) => QueryFactory {}.first(selector, node.save),
+    }
+    .map_err(|error| syn::Error::new(node.selector.span(), error.to_string()))?;
+
+    let own_section = QuerySectionId(0);
     for child in &node.children {
-        let child_builder = compile_node(child, true)?;
+        let child_builder = compile_node(child, Placement::Nested)?;
         builder
-            .append(current_index, child_builder)
-            .map_err(|err| syn::Error::new(child.selector.span(), err.to_string()))?;
+            .append(own_section, child_builder)
+            .map_err(|error| syn::Error::new(child.selector.span(), error.to_string()))?;
     }
 
     Ok(builder)
 }
 
-fn expand_query(node: &QueryNode) -> Result<proc_macro2::TokenStream> {
-    // `compile_node` already puts each error on the selector it came from.
-    let compiled = compile_node(node, false).map(QueryBuilder::build)?;
+fn emit_static_query(query: &Query<'_>) -> proc_macro2::TokenStream {
+    let transitions = query.states.iter().map(transition_tokens);
+    let sections = query.queries.iter().map(query_section_tokens);
+    let alternatives = query
+        .alternatives
+        .iter()
+        .map(|ranges| ranges_tokens(ranges));
+    let transition_count = query.states.len();
+    let section_count = query.queries.len();
+    quote! {
+        ::scah::StaticQuery::<#transition_count, #section_count>::new(
+            [#(#transitions),*],
+            [#(#sections),*],
+            const { &[#(#alternatives),*] },
+        )
+    }
+}
 
-    let attribute_consts = compiled
-        .states
-        .iter()
-        .enumerate()
-        .map(attribute_const_tokens)
-        .collect::<Vec<_>>();
-    let class_consts = compiled
-        .states
-        .iter()
-        .enumerate()
-        .map(class_const_tokens)
-        .collect::<Vec<_>>();
-    let metadata_consts = compiled
-        .states
-        .iter()
-        .enumerate()
-        .map(metadata_const_tokens)
-        .collect::<Vec<_>>();
-    let states = compiled
-        .states
-        .iter()
-        .enumerate()
-        .map(|(index, transition)| transition_tokens(index, transition));
-    let sections = compiled.queries.iter().map(query_section_tokens);
-    let alternatives = compiled.alternatives.iter().map(|ranges| {
-        let ranges = ranges.iter().map(|range| {
-            let start = range.start.index();
-            let end = range.end.index();
-            quote! { ::std::ops::Range { start: ::scah::TransitionId(#start), end: ::scah::TransitionId(#end) } }
-        });
-        quote! { const { &[#(#ranges),*] } }
-    });
-    let num_states = compiled.states.len();
-    let num_sections = compiled.queries.len();
-
-    Ok(quote! {
-        {
-            #(#attribute_consts)*
-            #(#class_consts)*
-            #(#metadata_consts)*
-            ::scah::StaticQuery::<#num_states, #num_sections>::new(
-                [#(#states),*],
-                [#(#sections),*],
-                const { &[#(#alternatives),*] },
+fn transition_tokens(transition: &Transition<'_>) -> proc_macro2::TokenStream {
+    let guard = combinator_tokens(&transition.guard);
+    let predicate = inline_predicate_tokens(transition.predicate());
+    let name = option_str_tokens(transition.predicate().name);
+    let metadata = transition.metadata();
+    let needs_id = metadata.needs_id();
+    let needs_class = metadata.needs_class();
+    let local_name_only = metadata.local_name_only();
+    let attribute_names = metadata.attribute_names();
+    quote! {
+        const {
+            const __SCAH_ATTRIBUTE_NAMES: &[&'static str] = &[#(#attribute_names),*];
+            ::scah::Transition::new_const(
+                #guard,
+                #predicate,
+                ::scah::__private::PredicateMetadata::new_const(
+                    #name,
+                    #needs_id,
+                    #needs_class,
+                    #local_name_only,
+                    ::scah::__private::AttributeNames::from_static(__SCAH_ATTRIBUTE_NAMES),
+                ),
             )
         }
-    })
-}
-
-fn metadata_const_tokens(
-    (index, transition): (usize, &Transition<'_>),
-) -> proc_macro2::TokenStream {
-    let ident = syn::Ident::new(
-        &format!("__SCAH_ATTRIBUTE_NAMES_{index}"),
-        Span::call_site(),
-    );
-    let attribute_names = transition.metadata().attribute_names();
-    quote! {
-        const #ident: &[&'static str] = &[#(#attribute_names),*];
     }
 }
 
-fn class_const_tokens((index, transition): (usize, &Transition<'_>)) -> proc_macro2::TokenStream {
-    let ident = syn::Ident::new(&format!("__SCAH_CLASSES_{index}"), Span::call_site());
-    let classes = transition
-        .predicate()
-        .classes
-        .as_slice()
-        .iter()
-        .map(|class| quote! { #class });
-    quote! {
-        const #ident: &[&'static str] = &[#(#classes),*];
-    }
-}
-
-fn attribute_const_tokens(
-    (index, transition): (usize, &Transition<'_>),
-) -> proc_macro2::TokenStream {
-    let ident = syn::Ident::new(&format!("__SCAH_ATTRS_{index}"), Span::call_site());
-    let attrs = transition
-        .predicate()
-        .attributes
-        .as_slice()
-        .iter()
-        .map(attribute_selection_tokens);
-    quote! {
-        const #ident: &[::scah::AttributeSelection<'static>] = &[#(#attrs),*];
-    }
-}
-
-fn transition_tokens(index: usize, transition: &Transition<'_>) -> proc_macro2::TokenStream {
-    let guard = combinator_tokens(&transition.guard);
-    let predicate = predicate_tokens(index, transition.predicate());
-    let name = option_str_tokens(transition.predicate().name);
-    let needs_id = transition.metadata().needs_id();
-    let needs_class = transition.metadata().needs_class();
-    let local_name_only = transition.metadata().local_name_only();
-    let names_ident = syn::Ident::new(
-        &format!("__SCAH_ATTRIBUTE_NAMES_{index}"),
-        Span::call_site(),
-    );
-    quote! {
-        ::scah::Transition::new_const(
-            #guard,
-            #predicate,
-            ::scah::__private::PredicateMetadata::new_const(
-                #name,
-                #needs_id,
-                #needs_class,
-                #local_name_only,
-                ::scah::__private::AttributeNames::from_static(#names_ident),
-            ),
-        )
-    }
-}
-
-fn predicate_tokens(index: usize, predicate: &ElementPredicate<'_>) -> proc_macro2::TokenStream {
-    let name = option_str_tokens(predicate.name);
-    let id = option_str_tokens(predicate.id);
-    let classes_ident = syn::Ident::new(&format!("__SCAH_CLASSES_{index}"), Span::call_site());
-    let attrs_ident = syn::Ident::new(&format!("__SCAH_ATTRS_{index}"), Span::call_site());
-    let logical = logical_tokens(&predicate.logical);
-    let structural = structural_tokens(&predicate.structural);
-    quote! {
-        ::scah::ElementPredicate::new_const(
-            #name,
-            #id,
-            ::scah::ClassSelections::from_static(#classes_ident),
-            ::scah::AttributeSelections::from_static(#attrs_ident),
-            #logical,
-            #structural,
-        )
-    }
+fn ranges_tokens(ranges: &[Range<TransitionId>]) -> proc_macro2::TokenStream {
+    let ranges = ranges.iter().map(|range| {
+        let start = range.start.index();
+        let end = range.end.index();
+        quote! { ::std::ops::Range { start: ::scah::TransitionId(#start), end: ::scah::TransitionId(#end) } }
+    });
+    quote! { const { &[#(#ranges),*] } }
 }
 
 fn logical_tokens(logical: &scah_query_ir::LogicalPredicates<'_>) -> proc_macro2::TokenStream {
@@ -377,18 +293,15 @@ fn structural_tokens(structural: &scah_query_ir::StructuralPredicates) -> proc_m
             StructuralPredicate::FirstChild => quote! { ::scah::StructuralPredicate::FirstChild },
             StructuralPredicate::FirstOfType => quote! { ::scah::StructuralPredicate::FirstOfType },
             StructuralPredicate::NthChild(formula) => {
-                let a = formula.a;
-                let b = formula.b;
-                quote! { ::scah::StructuralPredicate::NthChild(::scah::AnPlusB { a: #a, b: #b }) }
+                let formula = an_plus_b_tokens(formula);
+                quote! { ::scah::StructuralPredicate::NthChild(#formula) }
             }
             StructuralPredicate::NthOfType(formula) => {
-                let a = formula.a;
-                let b = formula.b;
-                quote! { ::scah::StructuralPredicate::NthOfType(::scah::AnPlusB { a: #a, b: #b }) }
+                let formula = an_plus_b_tokens(formula);
+                quote! { ::scah::StructuralPredicate::NthOfType(#formula) }
             }
             StructuralPredicate::NthChildOf(formula, filter) => {
-                let a = formula.a;
-                let b = formula.b;
+                let formula = an_plus_b_tokens(formula);
                 let filter = filter
                     .as_slice()
                     .iter()
@@ -396,13 +309,19 @@ fn structural_tokens(structural: &scah_query_ir::StructuralPredicates) -> proc_m
                     .collect::<Vec<_>>();
                 quote! {
                     ::scah::StructuralPredicate::NthChildOf(
-                        ::scah::AnPlusB { a: #a, b: #b },
+                        #formula,
                         ::scah::LocalSelectorList::from_static(const { &[#(#filter),*] }),
                     )
                 }
             }
         });
     quote! { ::scah::StructuralPredicates::from_static(const { &[#(#predicates),*] }) }
+}
+
+fn an_plus_b_tokens(formula: &AnPlusB) -> proc_macro2::TokenStream {
+    let a = formula.a;
+    let b = formula.b;
+    quote! { ::scah::AnPlusB { a: #a, b: #b } }
 }
 
 fn attribute_selection_tokens(
@@ -507,7 +426,7 @@ fn option_query_section_id_tokens(
 
 #[cfg(test)]
 mod tests {
-    use super::{QueryNode, expand_query, parse_save_expr};
+    use super::{QueryNode, build_query, emit_static_query, parse_save_expr};
     use syn::Expr;
 
     #[test]
@@ -551,6 +470,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn save_paths_other_than_save_constructor_name_the_expected_form() {
+        for source in [
+            "all()",
+            "Other::all()",
+            "scah::Save::all()",
+            "a::b::Save::none()",
+        ] {
+            let expression = syn::parse_str::<Expr>(source).unwrap();
+            let message = parse_save_expr(&expression).unwrap_err().to_string();
+            assert!(
+                message.contains("expected `Save::<constructor>()`"),
+                "{source}: {message}"
+            );
+            assert!(
+                !message.contains("too many segments"),
+                "{source}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn emits_static_query_tokens_for_nested_query() {
+        let node = syn::parse_str::<QueryNode>(
+            r#"all("main#app.page[data-role=content i]:not(.hidden):nth-child(2n+1 of .item)", Save::only_text()) => {
+                first(":scope > a[href^=\"https\"], span", Save::name_only()),
+            }"#,
+        )
+        .unwrap();
+        let query = build_query(&node).unwrap();
+        let tokens = emit_static_query(&query).to_string();
+
+        assert!(tokens.contains("StaticQuery"));
+        assert!(tokens.contains("QuerySection :: new_const"));
+        assert!(tokens.contains("PredicateMetadata :: new_const"));
+        assert!(tokens.contains("LocalLogicalPredicate :: Not"));
+        assert!(tokens.contains("StructuralPredicate :: NthChildOf"));
+        assert!(tokens.contains("AttributeCaseSensitivity :: AsciiInsensitive"));
+    }
+
     fn nested_is_query(depth: usize) -> QueryNode {
         let selector = format!("{}div{}", ":is(".repeat(depth), ")".repeat(depth));
         syn::parse_str::<QueryNode>(&format!("all({selector:?}, Save::none())")).unwrap()
@@ -560,12 +519,12 @@ mod tests {
     fn macro_construction_enforces_the_selector_nesting_budget() {
         let nesting_error = "selector nesting exceeds the maximum depth";
         let at_limit = nested_is_query(scah_query_ir::MAX_SELECTOR_NESTING_DEPTH);
-        if let Err(error) = expand_query(&at_limit) {
+        if let Err(error) = build_query(&at_limit) {
             assert!(!error.to_string().contains(nesting_error), "{error}");
         }
 
         for depth in [scah_query_ir::MAX_SELECTOR_NESTING_DEPTH + 1, 10_000] {
-            let error = expand_query(&nested_is_query(depth)).unwrap_err();
+            let error = build_query(&nested_is_query(depth)).unwrap_err();
             assert!(
                 error.to_string().contains(nesting_error),
                 "depth {depth}: {error}"
@@ -594,7 +553,7 @@ mod tests {
                 format!("div:not(:where({inner}))"),
             ] {
                 assert!(
-                    expand_query(&query_node(&selector)).is_err(),
+                    build_query(&query_node(&selector)).is_err(),
                     "{selector} should be rejected"
                 );
             }
@@ -606,7 +565,7 @@ mod tests {
             "div:is(.a, !!!)",
             "div:not(:where(.a, !!!))",
         ] {
-            expand_query(&query_node(selector))
+            build_query(&query_node(selector))
                 .unwrap_or_else(|error| panic!("{selector}: {error}"));
         }
     }
@@ -621,7 +580,7 @@ mod tests {
     #[test]
     fn macro_rejects_nested_sibling_combinators_on_the_scope() {
         for selector in [":scope + p", ":scope ~ p", "+ p", "~ p", ":scope + p, h2"] {
-            let error = expand_query(&nested_query_node(selector)).unwrap_err();
+            let error = build_query(&nested_query_node(selector)).unwrap_err();
             assert!(
                 error
                     .to_string()
@@ -631,7 +590,7 @@ mod tests {
         }
 
         for selector in [":scope > h2 + p", "> h2 ~ p", ":scope h2 ~ p", "h2 + p"] {
-            expand_query(&nested_query_node(selector))
+            build_query(&nested_query_node(selector))
                 .unwrap_or_else(|error| panic!("{selector}: {error}"));
         }
     }
@@ -653,7 +612,7 @@ mod tests {
                 format!("div:not(:is({inner}, .x))"),
             ] {
                 assert!(
-                    expand_query(&query_node(&selector)).is_err(),
+                    build_query(&query_node(&selector)).is_err(),
                     "{selector} should be rejected"
                 );
             }
@@ -667,7 +626,7 @@ mod tests {
             r#"div:is([data-x="a|b"])"#,
             r#"div:not(:is([data-x="a|b"]))"#,
         ] {
-            expand_query(&query_node(selector))
+            build_query(&query_node(selector))
                 .unwrap_or_else(|error| panic!("{selector}: {error}"));
         }
     }
