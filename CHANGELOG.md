@@ -194,7 +194,7 @@ breaking change). Rust code that reads results needs the changes in
   is a `dict[str, str | None]`. In TypeScript, `Element.attributes` and
   `JsonElement.attributes` are `Partial<Record<string, string | null>>` instead of
   `object`. A valueless attribute such as `disabled` reads as `None`/`null`.
-  Looking up an absent key in JavaScript returns `undefined`.
+  Missing attributes have no own property in JavaScript.
   ([#190])
 
 ### Deprecated
