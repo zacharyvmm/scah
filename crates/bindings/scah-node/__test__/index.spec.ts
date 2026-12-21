@@ -570,10 +570,11 @@ test('attributes preserve missing versus empty values', () => {
   const q = Query.all('input', { innerHtml: true, text: true }).build()
   const store = parse('<input disabled value="">', [q])
   const element = store.get('input')![0]
-  const attributes = element.attributes
-  // napi maps Option::None to null and Some("") to "".
-  expect(attributes.disabled).toBeNull()
-  expect(attributes.value).toBe('')
+  for (const attributes of [element.attributes, element.toJson().attributes]) {
+    expect(attributes.disabled).toBeNull()
+    expect(attributes.value).toBe('')
+    expect(attributes.placeholder).toBeUndefined()
+  }
   expect(element.getAttribute('value')).toBe('')
   expect(element.getAttribute('missing')).toBeNull()
 })

@@ -192,8 +192,9 @@ breaking change). Rust code that reads results needs the changes in
   `QueryBuilder.then` takes a
   `Callable[[QueryFactory], Sequence[QueryBuilder]]` and `Element.attributes`
   is a `dict[str, str | None]`. In TypeScript, `Element.attributes` and
-  `JsonElement.attributes` are `Record<string, string | null>` instead of
+  `JsonElement.attributes` are `Partial<Record<string, string | null>>` instead of
   `object`. A valueless attribute such as `disabled` reads as `None`/`null`.
+  Looking up an absent key in JavaScript returns `undefined`.
   ([#190])
 
 ### Deprecated
