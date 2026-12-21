@@ -305,10 +305,20 @@ impl<'query> QueryBuilder<'query> {
             if section.parent.is_none() {
                 let scoped =
                     Transition::compile_selector_list(section.source, SelectorScope::Nested)?;
-                for (path, _) in paths.iter_mut().zip(scoped) {
-                    // Predicate edits can introduce an anchor absent from the
-                    // source, so the compiled leading transition decides.
-                    if path.first().is_some_and(Transition::is_scope_anchor) {
+                let document =
+                    Transition::compile_selector_list(section.source, SelectorScope::Document).ok();
+                for (index, (path, normalized)) in paths.iter_mut().zip(scoped).enumerate() {
+                    // A factory path can already have its source anchor
+                    // removed. Predicate edits can also introduce an anchor
+                    // where the source had none.
+                    let source_anchor = document
+                        .as_ref()
+                        .and_then(|paths| paths.get(index))
+                        .and_then(|path| path.first())
+                        .is_some_and(Transition::is_scope_anchor);
+                    if path.first().is_some_and(Transition::is_scope_anchor)
+                        && (path.len() > normalized.len() || !source_anchor)
+                    {
                         path.remove(0);
                     }
                 }
