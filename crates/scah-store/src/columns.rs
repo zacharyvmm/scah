@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use crate::capacity_bytes;
+
 /// Offset of a [`Span`] that holds no value.
 const ABSENT: u32 = u32::MAX;
 
@@ -90,20 +92,14 @@ pub struct Content {
     pub text: bool,
 }
 
-/// The optional columns a parse fills: those of the fields some query
-/// section saves.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ColumnPlan {
-    pub(crate) inner_html: bool,
-    pub(crate) raw_text: bool,
-    pub(crate) text: bool,
-}
-
-impl ColumnPlan {
-    pub(crate) fn add(&mut self, content: Content) {
-        self.inner_html |= content.inner_html;
-        self.raw_text |= content.raw_text;
-        self.text |= content.text;
+impl Content {
+    /// The content either `self` or `other` saves.
+    pub(crate) fn union(self, other: Content) -> Content {
+        Content {
+            inner_html: self.inner_html || other.inner_html,
+            raw_text: self.raw_text || other.raw_text,
+            text: self.text || other.text,
+        }
     }
 }
 
@@ -127,7 +123,9 @@ impl ColumnPlan {
 /// `Store::columns`.
 #[derive(Debug, Default)]
 pub struct Columns {
-    pub plan: ColumnPlan,
+    /// The content some query section saves: the optional columns this
+    /// parse fills.
+    pub plan: Content,
     /// Rows this parse asked to reserve. Reused buffers can hold more, which
     /// optional columns should not copy.
     pub reserved_rows: usize,
@@ -162,7 +160,7 @@ impl Columns {
     /// Remove every row, the plan, and the reservation, keeping the
     /// allocations.
     pub(crate) fn clear(&mut self) {
-        self.plan = ColumnPlan::default();
+        self.plan = Content::default();
         self.reserved_rows = 0;
         self.rows.clear();
         self.attribute_keys.clear();
@@ -170,6 +168,18 @@ impl Columns {
         self.inner_html.clear();
         self.raw_text.clear();
         self.text.clear();
+    }
+
+    /// Heap bytes of the row columns: every column but the attributes.
+    pub(crate) fn row_bytes(&self) -> usize {
+        capacity_bytes(&self.rows)
+            + capacity_bytes(&self.inner_html)
+            + capacity_bytes(&self.raw_text)
+            + capacity_bytes(&self.text)
+    }
+
+    pub(crate) fn attribute_bytes(&self) -> usize {
+        capacity_bytes(&self.attribute_keys) + capacity_bytes(&self.attribute_values)
     }
 
     /// Reserve the rows this parse asked for in every optional column the
@@ -266,9 +276,9 @@ mod tests {
     #[test]
     fn rows_without_a_column_read_as_absent() {
         let mut columns = Columns {
-            plan: ColumnPlan {
+            plan: Content {
                 text: true,
-                ..ColumnPlan::default()
+                ..Content::default()
             },
             ..Columns::default()
         };

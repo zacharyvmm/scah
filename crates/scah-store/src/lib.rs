@@ -9,6 +9,8 @@
 //! columns        one column per saved field, as spans of the HTML or a text tape
 //! field          a row's field read back as a range of its buffer, for zero-copy export
 //! text           the raw-text and normalized-text tapes
+//! index          the section tree, and the result index `finish` builds
+//! decoded        saved attribute values with `&`, CR, or NUL, decoded when first read
 //! spare          the buffers of dropped stores, for the next parse
 //! ```
 //!
@@ -18,23 +20,24 @@
 //! This crate is an implementation detail of scah and has no stability
 //! guarantees of its own; use scah instead.
 
-use scah_html::XHtmlElement;
-use scah_html::entities::value_needs_decoding;
-use std::ops::Range;
-use std::sync::OnceLock;
-
+mod builder;
 mod columns;
+mod decoded;
 mod element;
 mod field;
 mod id;
+mod index;
 mod spare;
 mod text;
 
+pub use builder::StoreBuilder;
 pub use columns::Content;
-use columns::{ColumnPlan, Columns, RowHead, Span};
+use columns::{Columns, Span};
+use decoded::DecodedCache;
 pub use element::{Attributes, ElementRef, Elements};
 pub use field::{Buffer, Field};
 pub use id::ElementId;
+use index::{ResultIndex, StoreSection};
 pub use text::{TextStore, TextTape};
 
 /// A query section, as the store needs to know it: the selector its
@@ -51,19 +54,6 @@ pub struct Section<'query> {
     pub parent: Option<u32>,
     /// The content columns its rows fill.
     pub content: Content,
-}
-
-/// A query section as the store sees it: enough to resolve lookups.
-#[derive(Debug, Clone, PartialEq)]
-struct StoreSection<'query> {
-    selector: &'query str,
-    /// The section this one is nested in, if any.
-    parent: Option<u32>,
-    /// Position among its parent's nested sections, or among the root
-    /// sections: the result slot it fills in each parent group.
-    slot: u32,
-    /// This section's nested sections, as a range of `Store::children`.
-    children: (u32, u32),
 }
 
 /// The result set returned by
@@ -119,20 +109,8 @@ pub struct Store<'html, 'query> {
     roots: Box<[u32]>,
     /// Nested sections of every section, in declaration order.
     children: Box<[u32]>,
-    /// `(parent group, row)` per save, in document order. Group 0 is the
-    /// document; group `r + 1` is row `r`. Not recorded when every section
-    /// is a root: then every row is a document result.
-    edges: Vec<(u32, u32)>,
     record_edges: bool,
-    /// Group `g` owns one result slot per section it can hold results of
-    /// (the roots for the document, the row section's nested sections
-    /// otherwise), starting at slot `slot_starts[g]`. Built by
-    /// [`StoreBuilder::finish`].
-    slot_starts: Vec<u32>,
-    /// Results of slot `s` are `results[slot_offsets[s]..slot_offsets[s + 1]]`,
-    /// in document order.
-    slot_offsets: Vec<u32>,
-    results: Vec<ElementId>,
+    index: ResultIndex,
 }
 
 /// Heap bytes a [`Store`] holds, by role, as reported by
@@ -208,6 +186,11 @@ impl Default for CapacityOptions {
     }
 }
 
+/// Heap bytes `vec` holds: its capacity, not its length.
+fn capacity_bytes<T>(vec: &Vec<T>) -> usize {
+    vec.capacity() * std::mem::size_of::<T>()
+}
+
 /// Whether a looked-up selector names a section's selector. Callers usually
 /// pass the same string the query was built from, so compare addresses
 /// before bytes.
@@ -226,24 +209,13 @@ impl<'html, 'query: 'html> Default for Store<'html, 'query> {
 impl Drop for Store<'_, '_> {
     /// Keep the store's allocations for the next parse on this thread.
     fn drop(&mut self) {
-        fn emptied<T>(vec: &mut Vec<T>) -> Vec<T> {
-            let mut vec = std::mem::take(vec);
-            vec.clear();
-            vec
-        }
-        let mut columns = std::mem::take(&mut self.columns);
-        columns.clear();
-        let mut text = std::mem::take(&mut self.text);
-        text.raw_text.clear();
-        text.text.clear();
-        spare::keep(spare::StoreBuffers {
-            columns,
-            text,
-            edges: emptied(&mut self.edges),
-            slot_starts: emptied(&mut self.slot_starts),
-            slot_offsets: emptied(&mut self.slot_offsets),
-            results: emptied(&mut self.results),
-        });
+        let mut buffers = spare::StoreBuffers {
+            columns: std::mem::take(&mut self.columns),
+            text: std::mem::take(&mut self.text),
+            index: std::mem::take(&mut self.index),
+        };
+        buffers.clear();
+        spare::keep(buffers);
     }
 }
 
@@ -319,10 +291,7 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
         let spare::StoreBuffers {
             columns,
             text,
-            edges,
-            slot_starts,
-            slot_offsets,
-            results,
+            index,
         } = buffers;
         Self {
             html: "",
@@ -333,11 +302,8 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
             sections: Box::default(),
             roots: Box::default(),
             children: Box::default(),
-            edges,
             record_edges: true,
-            slot_starts,
-            slot_offsets,
-            results,
+            index,
         }
     }
 
@@ -406,29 +372,14 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
 
     /// Heap bytes held by this store, by role.
     pub fn heap_usage(&self) -> HeapUsage {
-        fn bytes<T>(vec: &Vec<T>) -> usize {
-            vec.capacity() * std::mem::size_of::<T>()
-        }
-        fn boxed<T>(slice: &[T]) -> usize {
-            std::mem::size_of_val(slice)
-        }
-        let columns = &self.columns;
+        let section_tree = std::mem::size_of_val(&*self.sections)
+            + std::mem::size_of_val(&*self.roots)
+            + std::mem::size_of_val(&*self.children);
         HeapUsage {
-            rows: bytes(&columns.rows)
-                + bytes(&columns.inner_html)
-                + bytes(&columns.raw_text)
-                + bytes(&columns.text),
-            results: boxed(&self.sections)
-                + boxed(&self.roots)
-                + boxed(&self.children)
-                + bytes(&self.edges)
-                + bytes(&self.slot_starts)
-                + bytes(&self.slot_offsets)
-                + bytes(&self.results),
-            attributes: bytes(&columns.attribute_keys)
-                + bytes(&columns.attribute_values)
-                + self.decoded.0.get().map_or(0, DecodedValues::heap_bytes),
-            text: self.text.raw_text.capacity() + self.text.text.capacity(),
+            rows: self.columns.row_bytes(),
+            results: section_tree + self.index.heap_bytes(),
+            attributes: self.columns.attribute_bytes() + self.decoded.heap_bytes(),
+            text: self.text.heap_bytes(),
         }
     }
 
@@ -475,14 +426,14 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
         if index >= self.child_sections(parent).len() {
             return None;
         }
-        let start = *self.slot_starts.get(parent.index() + 1)? as usize;
+        let start = *self.index.slot_starts.get(parent.index() + 1)? as usize;
         self.slot_results(start + index)
     }
 
     /// Number of results across all parents; a row listed under several
     /// parents counts once per parent.
     pub fn result_count(&self) -> usize {
-        self.results.len()
+        self.index.results.len()
     }
 
     /// Index of the first query whose selector is `selector`, the one
@@ -499,8 +450,8 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
     /// for that query's results. Answers even when the query matched
     /// nothing.
     pub fn query_nested_index(&self, query: usize, selector: &str) -> Option<usize> {
-        let (start, end) = self.sections[*self.roots.get(query)? as usize].children;
-        self.children[start as usize..end as usize]
+        let section = &self.sections[*self.roots.get(query)? as usize];
+        self.children[section.child_indexes()]
             .iter()
             .position(|&section| same_selector(self.sections[section as usize].selector, selector))
     }
@@ -526,252 +477,6 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
         // subslices of `html`, so the range is in bounds and both ends are
         // on character boundaries.
         Some(unsafe { self.html.get_unchecked(range) })
-    }
-
-    /// The value of the saved attribute at `index`, with its character
-    /// references decoded.
-    ///
-    /// `index` must be below the number of saved attributes.
-    #[inline]
-    fn attribute_value(&self, index: usize) -> Option<&str> {
-        let (buffer, range) = self.attribute_location(index)?;
-        Some(match buffer {
-            Buffer::Html => {
-                debug_assert!(self.html.get(range.clone()).is_some());
-                // SAFETY: attribute value spans are only built by
-                // `html_span`, from `&str` subslices of `html`.
-                unsafe { self.html.get_unchecked(range) }
-            }
-            _ => self.decoded().text.slice(range),
-        })
-    }
-
-    /// The buffer and range of [`Store::attribute_value`]: the value in the
-    /// HTML when it has no `&`, CR, or NUL, and otherwise its decoded text.
-    #[inline]
-    fn attribute_location(&self, index: usize) -> Option<(Buffer, Range<usize>)> {
-        debug_assert!(index < self.columns.attribute_values.len());
-        // SAFETY: the caller passes the index of a saved attribute.
-        let (_, value) = unsafe { self.columns.attribute_unchecked(index) };
-        let range = value.range()?;
-        // SAFETY: as in `attribute_value`.
-        let raw = unsafe { self.html.get_unchecked(range.clone()) };
-        if !value_needs_decoding(raw) {
-            return Some((Buffer::Html, range));
-        }
-        Some((Buffer::Attributes, self.decoded().range(index)))
-    }
-
-    /// The saved attribute values with `&`, CR, or NUL, decoded on the
-    /// first call.
-    #[inline]
-    fn decoded(&self) -> &DecodedValues {
-        self.decoded.0.get_or_init(|| DecodedValues::new(self))
-    }
-
-    /// Span of `value`, a string borrowed from the parsed HTML.
-    #[inline(always)]
-    fn html_span(&self, value: &str) -> Span {
-        html_span(self.html, value)
-    }
-
-    #[inline(always)]
-    fn optional_html_span(&self, value: Option<&str>) -> Span {
-        value.map_or(Span::ABSENT, |value| self.html_span(value))
-    }
-
-    /// Whether the store reads strings from `source`.
-    #[inline]
-    fn bound_to(&self, source: &[u8]) -> bool {
-        std::ptr::eq(self.html.as_bytes(), source)
-    }
-
-    /// Nested sections of the section that saved `row`.
-    #[inline]
-    fn child_sections(&self, row: ElementId) -> &[u32] {
-        let (start, end) = self.sections[self.columns.rows[row.index()].section as usize].children;
-        &self.children[start as usize..end as usize]
-    }
-
-    /// Results of `slot`, which may be empty, or `None` when there is no
-    /// such slot.
-    #[inline]
-    fn slot_results(&self, slot: usize) -> Option<&[ElementId]> {
-        let start = *self.slot_offsets.get(slot)? as usize;
-        let end = *self.slot_offsets.get(slot + 1)? as usize;
-        self.results.get(start..end)
-    }
-
-    /// Append `element`'s attributes to the attribute columns as spans of
-    /// the HTML. The parser lists its `class` and `id` first, as the columns
-    /// keep them, and their keys become markers (see [`Columns`]).
-    #[inline]
-    fn save_attributes(&mut self, element: &XHtmlElement<'html>) {
-        let html = self.html;
-        let attributes = element.attributes;
-        let start = self.columns.attribute_keys.len();
-        // Attributes left by a panicking span would join the previous row,
-        // whose range ends where the next row's starts.
-        let guard = AttributeRollback {
-            columns: &mut self.columns,
-            len: start,
-        };
-        let columns = &mut *guard.columns;
-        columns.attribute_keys.reserve(attributes.len());
-        columns.attribute_values.reserve(attributes.len());
-        for (offset, attribute) in attributes.iter().enumerate() {
-            let key = if offset == 0 && element.class.is_some() {
-                debug_assert_eq!(attribute.value, element.class);
-                Span::CLASS_KEY
-            } else if offset == usize::from(element.class.is_some()) && element.id.is_some() {
-                debug_assert_eq!(attribute.value, element.id);
-                Span::ID_KEY
-            } else {
-                html_span(html, attribute.key)
-            };
-            let value = attribute
-                .value
-                .map_or(Span::ABSENT, |value| html_span(html, value));
-            // Both spans are made before either is pushed, so the columns
-            // stay the same length even if a span panics.
-            columns.attribute_keys.push(key);
-            columns.attribute_values.push(value);
-        }
-        debug_assert_eq!(columns.attribute_keys.len(), start + attributes.len());
-        std::mem::forget(guard);
-    }
-
-    /// Build the result index: assign every group its slots, then place
-    /// each saved edge in its slot, keeping document order (one stable
-    /// counting sort).
-    fn build_index(&mut self) {
-        self.slot_starts.reserve(self.len() + 2);
-        self.slot_starts.extend([0, self.roots.len() as u32]);
-        if self.record_edges {
-            let mut next = self.roots.len() as u32;
-            for row in &self.columns.rows {
-                let (start, end) = self.sections[row.section as usize].children;
-                next += end - start;
-                self.slot_starts.push(next);
-            }
-        }
-        let slots = *self.slot_starts.last().unwrap_or(&0) as usize;
-        self.slot_offsets.resize(slots + 1, 0);
-
-        if !self.record_edges {
-            // Every row is a document result in its section's root slot.
-            let rows = self.len() as u32;
-            if self.roots.len() == 1 {
-                self.slot_offsets[1] = rows;
-                self.results.extend((0..rows).map(ElementId));
-                return;
-            }
-            let slot_of =
-                |row: u32| self.sections[self.columns.rows[row as usize].section as usize].slot;
-            for row in 0..rows {
-                self.slot_offsets[slot_of(row) as usize + 1] += 1;
-            }
-            Self::prefix_sum(&mut self.slot_offsets);
-            if (1..rows).all(|row| slot_of(row - 1) <= slot_of(row)) {
-                self.results.extend((0..rows).map(ElementId));
-                return;
-            }
-            let mut next = self.slot_offsets.clone();
-            self.results.resize(rows as usize, ElementId(0));
-            for row in 0..rows {
-                let slot = &mut next[slot_of(row) as usize];
-                self.results[*slot as usize] = ElementId(row);
-                *slot += 1;
-            }
-            return;
-        }
-
-        // Replace each edge's group by its slot, counting slot sizes.
-        let mut edges = std::mem::take(&mut self.edges);
-        let mut sorted = true;
-        let mut previous = 0;
-        for edge in &mut edges {
-            let section = self.columns.rows[edge.1 as usize].section as usize;
-            let slot = self.slot_starts[edge.0 as usize] + self.sections[section].slot;
-            sorted &= previous <= slot;
-            previous = slot;
-            edge.0 = slot;
-            self.slot_offsets[slot as usize + 1] += 1;
-        }
-        Self::prefix_sum(&mut self.slot_offsets);
-        if sorted {
-            self.results
-                .extend(edges.iter().map(|&(_, row)| ElementId(row)));
-            return;
-        }
-        let mut next = self.slot_offsets.clone();
-        self.results.resize(edges.len(), ElementId(0));
-        for (slot, row) in edges {
-            let slot = &mut next[slot as usize];
-            self.results[*slot as usize] = ElementId(row);
-            *slot += 1;
-        }
-    }
-
-    fn prefix_sum(counts: &mut [u32]) {
-        for index in 1..counts.len() {
-            counts[index] += counts[index - 1];
-        }
-    }
-}
-
-/// [`Store`]'s lazily filled [`DecodedValues`]. It is derived from the rest
-/// of the store, so whether it has been filled yet doesn't affect equality.
-#[derive(Debug, Default)]
-struct DecodedCache(OnceLock<DecodedValues>);
-
-impl PartialEq for DecodedCache {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-/// The saved attribute values that have `&`, CR, or NUL, decoded.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct DecodedValues {
-    /// The decoded values, one after another.
-    text: TextTape,
-    /// Index in the attribute columns and range of `text` of each decoded
-    /// value, by index.
-    values: Vec<(usize, Range<usize>)>,
-}
-
-impl DecodedValues {
-    /// Decode every value of `store` that has `&`, CR, or NUL in it.
-    #[cold]
-    #[inline(never)]
-    fn new(store: &Store<'_, '_>) -> Self {
-        let mut decoded = Self::default();
-        for (index, value) in store.columns.attribute_values.iter().enumerate() {
-            let Some(raw) = store.html_value(*value) else {
-                continue;
-            };
-            if value_needs_decoding(raw) {
-                let start = decoded.text.len();
-                decoded.text.push_decoded_attribute(raw);
-                decoded.values.push((index, start..decoded.text.len()));
-            }
-        }
-        decoded
-    }
-
-    /// The range of `text` that the attribute at `index`, whose value has
-    /// `&`, CR, or NUL, decodes to.
-    fn range(&self, index: usize) -> Range<usize> {
-        let found = self.values.binary_search_by_key(&index, |(at, _)| *at);
-        // Every saved value that needs it is decoded, so the search finds it.
-        self.values[found.expect("decoded every value that needs it")]
-            .1
-            .clone()
-    }
-
-    fn heap_bytes(&self) -> usize {
-        self.text.capacity() + self.values.capacity() * std::mem::size_of::<(usize, Range<usize>)>()
     }
 }
 
@@ -801,324 +506,10 @@ impl<'html, 'query: 'html> Store<'html, 'query> {
     }
 }
 
-/// The write side of a [`Store`], which scah's parser fills as it reads a
-/// document: it records the query sections and the document, saves a row
-/// per match and lists it under its parents, writes each row's content once
-/// its element closes, and [`StoreBuilder::finish`] indexes the results.
-///
-/// The methods scah calls per tag or per match are `#[inline]`, so its
-/// parse loop can inline them across the crate boundary.
-#[derive(Debug, Default)]
-pub struct StoreBuilder<'html, 'query> {
-    /// The rows saved so far. Its result index is empty until `finish`.
-    store: Store<'html, 'query>,
-}
-
-impl<'html, 'query: 'html> StoreBuilder<'html, 'query> {
-    /// A builder whose store reserves room for an input of `capacity` bytes
-    /// like [`Store::with_capacity_options`], but reserves the attribute
-    /// columns only if `reserve_attributes`.
-    pub fn with_capacity_requirements(
-        capacity: usize,
-        options: CapacityOptions,
-        reserve_attributes: bool,
-    ) -> Self {
-        Self {
-            store: Store::with_capacity_requirements(capacity, options, reserve_attributes),
-        }
-    }
-
-    /// Record the sections of the queries being parsed, copied because the
-    /// store outlives the queries. A section's nested sections, and the
-    /// root sections, keep the order they have in `sections`.
-    ///
-    /// # Panics
-    ///
-    /// If rows were already saved, since they belong to the old sections and
-    /// their columns follow the old content, or if a section's parent is not
-    /// an index of `sections`.
-    pub fn set_sections(&mut self, sections: &[Section<'query>]) {
-        assert!(
-            self.store.is_empty(),
-            "sections are set before any row is saved"
-        );
-        let count = sections.len();
-        // The nested sections of section `s` are
-        // `children[starts[s]..starts[s + 1]]`.
-        let mut starts = vec![0; count + 1];
-        for section in sections {
-            if let Some(parent) = section.parent {
-                starts[parent as usize + 1] += 1;
-            }
-        }
-        Store::prefix_sum(&mut starts);
-        let mut next = starts.clone();
-        let mut children = vec![0; starts[count] as usize];
-        let mut roots = Vec::new();
-        let mut table = Vec::with_capacity(count);
-        let mut plan = ColumnPlan::default();
-        for (index, section) in sections.iter().enumerate() {
-            // A section's result slot is its position among its siblings.
-            let slot = match section.parent {
-                Some(parent) => {
-                    let parent = parent as usize;
-                    children[next[parent] as usize] = index as u32;
-                    next[parent] += 1;
-                    next[parent] - 1 - starts[parent]
-                }
-                None => {
-                    roots.push(index as u32);
-                    roots.len() as u32 - 1
-                }
-            };
-            table.push(StoreSection {
-                selector: section.selector,
-                parent: section.parent,
-                slot,
-                children: (starts[index], starts[index + 1]),
-            });
-            plan.add(section.content);
-        }
-        let store = &mut self.store;
-        store.sections = table.into();
-        store.roots = roots.into();
-        store.children = children.into();
-        store.record_edges = sections.iter().any(|section| section.parent.is_some());
-
-        store.columns.plan = plan;
-        // Give the optional columns the rows this parse reserved.
-        store.columns.reserve_optional();
-    }
-
-    /// Record the HTML being parsed, which stored strings borrow from.
-    ///
-    /// # Panics
-    ///
-    /// If `html` is not shorter than `u32::MAX` bytes, or rows were already
-    /// saved from a different document.
-    pub fn set_html(&mut self, html: &'html str) {
-        assert!(
-            html.len() < u32::MAX as usize,
-            "the store indexes HTML with 32-bit offsets"
-        );
-        assert!(
-            self.store.is_empty() || self.bound_to(html.as_bytes()),
-            "a store's results borrow from one document"
-        );
-        self.store.html = html;
-    }
-
-    /// Whether the store reads strings from `source`.
-    #[inline]
-    pub fn bound_to(&self, source: &[u8]) -> bool {
-        self.store.bound_to(source)
-    }
-
-    /// Number of rows saved so far.
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.store.len()
-    }
-
-    /// Save `element` as a new row of section `section`, with its
-    /// attributes if `save_attributes`.
-    ///
-    /// The row is not a result until [`StoreBuilder::add_edge`] lists it
-    /// under a parent, unless no section is nested: then every row is a
-    /// result of its section, and edges are not recorded.
-    ///
-    /// # Panics
-    ///
-    /// If `section` is not an index of the sections, or a non-empty string
-    /// of `element` does not borrow from the HTML. The store is unchanged
-    /// then.
-    #[inline]
-    pub fn add_row(
-        &mut self,
-        section: u32,
-        save_attributes: bool,
-        element: &XHtmlElement<'html>,
-    ) -> ElementId {
-        let store = &mut self.store;
-        assert!(
-            (section as usize) < store.sections.len(),
-            "a row belongs to one of the store's sections"
-        );
-        let name = store.html_span(element.name);
-        let row = ElementId::from(store.len());
-        let saved = store.columns.attribute_keys.len();
-        if save_attributes && !element.attributes.is_empty() {
-            // Rows of several sections can save one tag's attributes each, so
-            // the count is not bounded by the HTML's length. Past `u32` the
-            // row keeps none and the parse fails with `InputTooLarge`.
-            if attributes_fit(saved, element.attributes.len()) {
-                store.save_attributes(element);
-            } else {
-                store.overflowed = true;
-            }
-        }
-        // Saving stops before the count passes `u32::MAX`.
-        let attributes = saved as u32;
-        let head = RowHead {
-            name,
-            section,
-            attributes,
-        };
-        store.columns.push(head);
-        row
-    }
-
-    /// List `row` among the results of `parent` (the document when `None`).
-    ///
-    /// Does nothing when no section is nested, since every row is then a
-    /// result of its root section (see [`StoreBuilder::add_row`]).
-    ///
-    /// # Panics
-    ///
-    /// If `row` or `parent` is not a saved row, or `row`'s section is not
-    /// nested in `parent`'s (a root section, for the document).
-    #[inline]
-    pub fn add_edge(&mut self, parent: Option<ElementId>, row: ElementId) {
-        let store = &mut self.store;
-        let rows = &store.columns.rows;
-        let section = rows[row.index()].section;
-        let parent_section = parent.map(|parent| rows[parent.index()].section);
-        assert!(
-            store.sections[section as usize].parent == parent_section,
-            "a row is listed under a row of its section's parent"
-        );
-        if store.record_edges {
-            let group = parent.map_or(0, |parent| parent.0 + 1);
-            store.edges.push((group, row.0));
-        }
-    }
-
-    /// Record the content of `element_id`, once its element closed.
-    #[inline]
-    pub fn set_content(
-        &mut self,
-        element_id: ElementId,
-        inner_html: Option<&'html str>,
-        raw_text: Option<Range<usize>>,
-        text: Option<Range<usize>>,
-    ) {
-        let store = &mut self.store;
-        let row = element_id.index();
-        assert!(row < store.len());
-
-        if inner_html.is_some() {
-            let span = store.optional_html_span(inner_html);
-            store.columns.inner_html[row] = span;
-        }
-        for (range, column) in [
-            (raw_text, &mut store.columns.raw_text),
-            (text, &mut store.columns.text),
-        ] {
-            let Some(range) = range else { continue };
-            match Span::of(range) {
-                Some(span) => column[row] = span,
-                None => store.overflowed = true,
-            }
-        }
-    }
-
-    /// Tag name of `row`, a row saved earlier.
-    pub fn name(&self, row: ElementId) -> &'html str {
-        let store = &self.store;
-        store
-            .html_value(store.columns.rows[row.index()].name)
-            .unwrap_or_default()
-    }
-
-    /// Build the result index and return the finished store.
-    pub fn finish(mut self) -> Store<'html, 'query> {
-        self.store.build_index();
-        self.store
-    }
-}
-
-impl<'html, 'query> StoreBuilder<'html, 'query> {
-    /// The text tapes.
-    #[inline]
-    pub fn text(&self) -> &TextStore {
-        &self.store.text
-    }
-
-    /// The text tapes, to copy the content of saved elements to.
-    #[inline]
-    pub fn text_mut(&mut self) -> &mut TextStore {
-        &mut self.store.text
-    }
-}
-
-/// Truncates the attribute columns back to `len` when dropped: a row whose
-/// attributes failed to save takes them out again.
-struct AttributeRollback<'a> {
-    columns: &'a mut Columns,
-    len: usize,
-}
-
-impl Drop for AttributeRollback<'_> {
-    #[cold]
-    fn drop(&mut self) {
-        self.columns.attribute_keys.truncate(self.len);
-        self.columns.attribute_values.truncate(self.len);
-    }
-}
-
-/// Whether `additional` attributes can follow `saved` ones with every index,
-/// and the end of the last, still fitting in a `u32`.
-#[inline(always)]
-fn attributes_fit(saved: usize, additional: usize) -> bool {
-    saved
-        .checked_add(additional)
-        .is_some_and(|end| end <= u32::MAX as usize)
-}
-
-/// Span of `value` in `html`, which `value` borrows from.
-///
-/// Every string the parser hands over is a subslice of the input. An empty
-/// string is stored as an empty span at 0, wherever it points: it may point
-/// inside a character, which would make its span unsafe to read back.
-#[inline(always)]
-fn html_span(html: &str, value: &str) -> Span {
-    let offset = value.as_ptr().addr().wrapping_sub(html.as_ptr().addr());
-    // `1 <= value.len() <= html.len() - offset` in one comparison: an empty
-    // value wraps to `usize::MAX` and goes to `foreign_span`.
-    if offset <= html.len() && value.len().wrapping_sub(1) < html.len() - offset {
-        // The HTML is shorter than `u32::MAX` bytes (`set_html`).
-        Span::new(offset, value.len())
-    } else {
-        foreign_span(value)
-    }
-}
-
-/// Span of an empty `value`, or a panic for a non-empty one that does not
-/// borrow from the HTML.
-#[cold]
-#[inline(never)]
-fn foreign_span(value: &str) -> Span {
-    assert!(
-        value.is_empty(),
-        "stored strings must borrow from the parsed HTML"
-    );
-    Span::new(0, 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scah_html::Attribute;
-
-    /// Source of the element names the table tests store.
-    static HTML: &str = "section a div span";
-
-    /// Content of a section built with `Save::all()`.
-    const ALL: Content = Content {
-        inner_html: true,
-        raw_text: true,
-        text: true,
-    };
+    use crate::columns::RowHead;
 
     fn tracks_text(store: &Store) -> bool {
         !store.columns.text.is_empty()
@@ -1225,239 +616,5 @@ mod tests {
 
         assert_eq!(store.columns.rows.capacity(), 16);
         assert_eq!(store.columns.attribute_keys.capacity(), 16);
-    }
-
-    fn section(selector: &'static str, parent: Option<u32>, content: Content) -> Section<'static> {
-        Section {
-            selector,
-            parent,
-            content,
-        }
-    }
-
-    fn store_for(sections: &[Section<'static>]) -> StoreBuilder<'static, 'static> {
-        let mut store = StoreBuilder::default();
-        store.set_html(HTML);
-        store.set_sections(sections);
-        store
-    }
-
-    fn element(name: &str) -> XHtmlElement<'static> {
-        let start = HTML.find(name).expect("name in HTML");
-        XHtmlElement {
-            name: &HTML[start..start + name.len()],
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn results_are_grouped_by_parent_then_section_in_document_order() {
-        // `main > section`, with the nested sections `> a[href]` and `div a`.
-        let mut store = store_for(&[
-            section("main > section", None, ALL),
-            section("> a[href]", Some(0), ALL),
-            section("div a", Some(0), ALL),
-        ]);
-
-        let first = store.add_row(0, true, &element("section"));
-        store.add_edge(None, first);
-        let deep = store.add_row(2, true, &element("a"));
-        store.add_edge(Some(first), deep);
-        let direct = store.add_row(1, true, &element("a"));
-        store.add_edge(Some(first), direct);
-        let second = store.add_row(0, true, &element("section"));
-        store.add_edge(None, second);
-        let store = store.finish();
-
-        assert_eq!(store.results("main > section"), Some(&[first, second][..]));
-        assert_eq!(store.child_results(first, "> a[href]"), Some(&[direct][..]));
-        assert_eq!(store.child_results(first, "div a"), Some(&[deep][..]));
-        assert_eq!(store.nested_results(first, 1), Some(&[deep][..]));
-        assert_eq!(store.child_results(second, "div a"), Some(&[][..]));
-        assert_eq!(store.nested_results(second, 0), Some(&[][..]));
-        assert_eq!(store.child_results(second, "p"), None, "no such section");
-        assert_eq!(store.nested_results(second, 2), None, "no such section");
-        assert_eq!(
-            store.results("> a[href]"),
-            None,
-            "nested sections are not roots"
-        );
-    }
-
-    #[test]
-    fn sections_resolve_without_rows() {
-        let store = store_for(&[
-            section("main > section", None, ALL),
-            section("> a[href]", Some(0), ALL),
-            section("div a", Some(0), ALL),
-            section("p", None, ALL),
-        ])
-        .finish();
-
-        assert_eq!(store.query_index("p"), Some(1));
-        assert_eq!(
-            store.query_index("div a"),
-            None,
-            "nested sections are not roots"
-        );
-        assert_eq!(store.query_nested_index(0, "div a"), Some(1));
-        assert_eq!(store.query_nested_index(1, "div a"), None);
-        assert_eq!(store.query_nested_index(2, "div a"), None);
-        assert_eq!(store.results("main > section"), Some(&[][..]));
-        assert_eq!(store.query_results(1), Some(&[][..]));
-        assert_eq!(store.query_results(2), None);
-        assert_eq!(store.results("div a"), None);
-    }
-
-    #[test]
-    fn empty_strings_inside_a_character_are_stored_as_empty() {
-        let html = "é";
-        let mut store = StoreBuilder::default();
-        store.set_html(html);
-        store.set_sections(&[section("p", None, Content::default())]);
-        // An empty string pointing inside `é`, which `&html[1..1]` would
-        // refuse to make.
-        let inside = std::str::from_utf8(html.as_bytes().get(1..1).unwrap()).unwrap();
-        let row = store.add_row(
-            0,
-            false,
-            &XHtmlElement {
-                name: inside,
-                ..Default::default()
-            },
-        );
-        assert_eq!(store.name(row), "");
-        let store = store.finish();
-        assert_eq!(store.element(row).unwrap().name(), "");
-    }
-
-    #[test]
-    #[should_panic(expected = "sections are set before any row is saved")]
-    fn sections_cannot_change_after_a_row_is_saved() {
-        let mut store = store_for(&[section("p", None, Content::default())]);
-        store.add_row(0, false, &element("a"));
-        store.set_sections(&[section("p", None, ALL)]);
-    }
-
-    #[test]
-    #[should_panic(expected = "a row belongs to one of the store's sections")]
-    fn rows_need_a_known_section() {
-        let mut store = store_for(&[section("a", None, Content::default())]);
-        store.add_row(99, false, &element("a"));
-    }
-
-    #[test]
-    #[should_panic(expected = "a row is listed under a row of its section's parent")]
-    fn edges_follow_the_section_tree() {
-        // `a` nests `span`, `div` nests `section`.
-        let mut store = store_for(&[
-            section("a", None, Content::default()),
-            section("div", None, Content::default()),
-            section("span", Some(0), Content::default()),
-            section("section", Some(1), Content::default()),
-        ]);
-        let div = store.add_row(1, false, &element("div"));
-        store.add_edge(None, div);
-        let span = store.add_row(2, false, &element("span"));
-        store.add_edge(Some(div), span);
-    }
-
-    #[test]
-    #[should_panic(expected = "a row is listed under a row of its section's parent")]
-    fn root_only_edges_are_listed_under_the_document() {
-        let mut store = store_for(&[section("a", None, Content::default())]);
-        let first = store.add_row(0, false, &element("a"));
-        let second = store.add_row(0, false, &element("a"));
-        store.add_edge(Some(first), second);
-    }
-
-    #[test]
-    fn a_row_that_fails_to_save_leaves_no_attributes() {
-        let attributes = [
-            Attribute {
-                key: &HTML[8..9],
-                value: Some(&HTML[10..13]),
-            },
-            Attribute {
-                key: "foreign",
-                value: None,
-            },
-        ];
-        for (name, attributes) in [("foreign", &attributes[..1]), ("a", &attributes[..])] {
-            let mut store = store_for(&[section("a", None, Content::default())]);
-            let saved = store.add_row(0, true, &element("a"));
-            let failing = XHtmlElement {
-                name: if name == "a" { element("a").name } else { name },
-                attributes,
-                ..Default::default()
-            };
-            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                store.add_row(0, true, &failing);
-            }));
-            assert!(unwound.is_err());
-            assert_eq!(store.len(), 1);
-            let store = store.finish();
-            assert!(store.element(saved).unwrap().attributes().is_none());
-        }
-    }
-
-    #[test]
-    fn attribute_indexes_stop_at_u32() {
-        let max = u32::MAX as usize;
-        assert!(attributes_fit(0, 3));
-        assert!(attributes_fit(max - 3, 3));
-        assert!(!attributes_fit(max - 3, 4));
-        assert!(!attributes_fit(usize::MAX, 1));
-    }
-
-    #[test]
-    fn heap_usage_counts_the_section_tables() {
-        let sections = vec![section("p", None, Content::default()); 100];
-        let mut store = StoreBuilder::default();
-        store.set_html("");
-        store.set_sections(&sections);
-        let store = store.finish();
-        assert!(
-            store.heap_usage().results >= 100 * std::mem::size_of::<StoreSection<'_>>(),
-            "{:?}",
-            store.heap_usage()
-        );
-    }
-
-    #[test]
-    fn one_row_can_be_listed_under_several_parents() {
-        // `div a`, with `a` nested under `div`.
-        let mut store = store_for(&[
-            section("div", None, Content::default()),
-            section("a", Some(0), Content::default()),
-        ]);
-
-        let outer = store.add_row(0, true, &element("div"));
-        store.add_edge(None, outer);
-        let inner = store.add_row(0, true, &element("div"));
-        store.add_edge(None, inner);
-        let link = store.add_row(1, true, &element("a"));
-        store.add_edge(Some(outer), link);
-        store.add_edge(Some(inner), link);
-        let store = store.finish();
-
-        assert_eq!(store.len(), 3);
-        assert_eq!(store.child_results(outer, "a"), Some(&[link][..]));
-        assert_eq!(store.child_results(inner, "a"), Some(&[link][..]));
-    }
-
-    #[test]
-    fn test_multi_root_queries() {
-        let mut store = store_for(&[section("span", None, ALL), section("a", None, ALL)]);
-
-        let span = store.add_row(0, true, &element("span"));
-        store.add_edge(None, span);
-        let a = store.add_row(1, true, &element("a"));
-        store.add_edge(None, a);
-        let store = store.finish();
-
-        assert_eq!(store.get("span").unwrap().count(), 1);
-        assert_eq!(store.get("a").unwrap().count(), 1);
-        assert_eq!(store.query(1).unwrap().next().unwrap().name(), "a");
     }
 }

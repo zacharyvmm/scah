@@ -10,7 +10,7 @@
 use std::cell::Cell;
 
 use super::columns::Columns;
-use super::id::ElementId;
+use super::index::ResultIndex;
 use super::text::TextStore;
 
 /// Largest set of allocations kept for reuse. A store whose buffers are
@@ -24,31 +24,23 @@ pub(crate) const MAX_RETAINED_BYTES: usize = 32 << 20;
 pub(crate) struct StoreBuffers {
     pub(crate) columns: Columns,
     pub(crate) text: TextStore,
-    pub(crate) edges: Vec<(u32, u32)>,
-    pub(crate) slot_starts: Vec<u32>,
-    pub(crate) slot_offsets: Vec<u32>,
-    pub(crate) results: Vec<ElementId>,
+    pub(crate) index: ResultIndex,
 }
 
 impl StoreBuffers {
     /// Heap bytes these buffers hold.
     pub(crate) fn bytes(&self) -> usize {
-        fn bytes<T>(vec: &Vec<T>) -> usize {
-            vec.capacity() * std::mem::size_of::<T>()
-        }
-        let columns = &self.columns;
-        bytes(&columns.rows)
-            + bytes(&columns.attribute_keys)
-            + bytes(&columns.attribute_values)
-            + bytes(&columns.inner_html)
-            + bytes(&columns.raw_text)
-            + bytes(&columns.text)
-            + self.text.raw_text.capacity()
-            + self.text.text.capacity()
-            + bytes(&self.edges)
-            + bytes(&self.slot_starts)
-            + bytes(&self.slot_offsets)
-            + bytes(&self.results)
+        self.columns.row_bytes()
+            + self.columns.attribute_bytes()
+            + self.text.heap_bytes()
+            + self.index.heap_bytes()
+    }
+
+    /// Remove every value, keeping the allocations.
+    pub(crate) fn clear(&mut self) {
+        self.columns.clear();
+        self.text.clear();
+        self.index.clear();
     }
 }
 
