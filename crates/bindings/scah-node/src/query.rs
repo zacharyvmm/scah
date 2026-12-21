@@ -5,7 +5,7 @@ use ::scah_ffi::OwnedQuery;
 use std::cell::RefCell;
 
 use napi::bindgen_prelude::*;
-use napi::{Env, Result, Status};
+use napi::{Env, JsValue, Result, Status};
 use napi_derive::napi;
 
 /// What to keep for each match of a query. Every field is optional; by
@@ -47,11 +47,6 @@ fn save_or_none(save: Option<JsSave>) -> Save {
 /// then call `build`.
 #[napi(js_name = "QueryBuilder")]
 pub struct JsQueryBuilder {
-    // `RefCell` prevents `&mut LazyQueryBuilder` overlap during a `then`
-    // callback (which can call this builder's methods or return it), holding
-    // the cell only while reading or writing. Upstream `napi-rs` 3.8's `&self`
-    // wrapper still emits `Box::leak(Box::from_raw)` for re-entrant method
-    // calls on the same receiver.
     builder: RefCell<LazyQueryBuilder<String>>,
 }
 
@@ -86,20 +81,12 @@ impl JsQueryBuilder {
     /// and `factory.first()`. Each child is copied as it is when `callback`
     /// returns, so returning this builder adds a copy of it. Returns this
     /// builder.
-    pub fn then(
+    pub fn then<'env>(
         &self,
-        env: Env,
-        callback: Function<JsQueryFactory, Vec<Unknown>>,
-    ) -> Result<&Self> {
-        let factory = JsQueryFactory { _data: true };
-        let returned = callback.call(factory)?;
-        // Copy before borrowing `self` mutably: a child may be this builder.
-        let children = returned
-            .iter()
-            .map(|value| copy_child(&env, value))
-            .collect::<Result<Vec<_>>>()?;
-        self.builder.borrow_mut().then_mut(|_| children);
-        Ok(self)
+        this: This<'env>,
+        callback: Function<'env, JsQueryFactory, Vec<Unknown<'env>>>,
+    ) -> ThenCall<'env> {
+        ThenCall { this, callback }
     }
 
     #[napi(ts_return_type = "CompiledQuery")]
@@ -120,6 +107,31 @@ impl JsQueryBuilder {
         JsQueryBuilder {
             builder: RefCell::new(builder),
         }
+    }
+}
+
+// napi-rs reconstructs a Box for each method receiver. Calling JavaScript
+// inside `then(&self)` would let a chained alias re-enter that wrapper while
+// `self` is borrowed. N-API converts the return value synchronously *after*
+// the method returns. Carry only JS handles across that boundary.
+pub struct ThenCall<'env> {
+    this: This<'env>,
+    callback: Function<'env, JsQueryFactory, Vec<Unknown<'env>>>,
+}
+
+impl ToNapiValue for ThenCall<'_> {
+    unsafe fn to_napi_value(env: sys::napi_env, call: Self) -> Result<sys::napi_value> {
+        let env = Env::from_raw(env);
+        let returned = call.callback.call(JsQueryFactory { _data: true })?;
+        let children = returned
+            .iter()
+            .map(|value| copy_child(&env, value))
+            .collect::<Result<Vec<_>>>()?;
+
+        // Finish all JS calls and child snapshots before borrowing the receiver.
+        let receiver: &JsQueryBuilder = FromNapiValue::from_unknown(call.this.to_unknown())?;
+        receiver.builder.borrow_mut().then_mut(|_| children);
+        Ok(call.this.raw())
     }
 }
 

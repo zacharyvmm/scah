@@ -390,6 +390,21 @@ test('then accepts a chained child and calls on its own builder', () => {
   ).toEqual(['1'])
 })
 
+test('then can build and extend a chain alias before attaching its children', () => {
+  const builder = Query.all('main')
+  const alias = builder.all('section')
+  const html = '<main><section><a><b></b></a></section></main>'
+  expect(
+    builder.then((factory) => {
+      expect(parse(html, [alias.build()]).length).toBe(2)
+      alias.then((inner) => [inner.all('a')])
+      return [factory.all('b')]
+    }),
+  ).toBe(alias)
+  const section = parse(html, [builder.build()]).get('main')![0].get('section')[0]
+  expect(section.get('a')[0].get('b')).toHaveLength(1)
+})
+
 test('then rejects a callback result that is not an array of builders', () => {
   const callbacks = [
     (q: QueryFactory) => [q],
