@@ -169,6 +169,8 @@ breaking change). Rust code that reads results needs the changes in
 - A dropped `Store` keeps its allocations, up to 32 MiB, for the next parse on
   the same thread, so parsing many documents in a loop no longer allocates
   and page-faults a fresh store each time. ([#100])
+- Normalized text extraction copies long runs of prose with single spaces
+  directly when they need no entity decoding or whitespace changes.
 - Tags that end right after their name, such as `<div>`, skip attribute
   parsing in every parse, and rarely taken paths leave the parse loop. On
   documents of empty `div`s, parsing is about 16% faster. ([#102])

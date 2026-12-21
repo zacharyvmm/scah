@@ -202,6 +202,16 @@ impl ParserTextState {
     }
 
     fn write_collapsed_source(&mut self, tape: &mut TextTape, source: &str) {
+        if source.len() >= 32 && is_plain_prose(source.as_bytes()) {
+            self.flush_pending(tape);
+            if let Some(trimmed) = source.strip_suffix(' ') {
+                tape.push_str(trimmed);
+                self.queue_separator(PendingSeparator::Space);
+            } else {
+                tape.push_str(source);
+            }
+            return;
+        }
         if !contains_ampersand(source) {
             self.write_collapsed_decoded(tape, source.as_bytes());
             return;
@@ -559,6 +569,25 @@ impl TextElementFlags {
             None
         }
     }
+}
+
+/// True when the fragment can be copied verbatim apart from a possible
+/// trailing space. Rejecting all control bytes keeps the test simple. The
+/// normal path handles any that are not HTML whitespace.
+#[inline]
+fn is_plain_prose(bytes: &[u8]) -> bool {
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    if first <= b' ' || first == b'&' {
+        return false;
+    }
+    // Check adjacent pairs without early returns so LLVM can vectorize it.
+    let mut special = false;
+    for (&prev, &byte) in bytes.iter().zip(rest) {
+        special |= (byte < b' ') | (byte == b'&') | ((prev == b' ') & (byte == b' '));
+    }
+    !special
 }
 
 #[inline]
