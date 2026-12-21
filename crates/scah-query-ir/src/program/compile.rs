@@ -1,9 +1,9 @@
 //! [`Program::compile`], as a sequence of passes over the program's tables.
 
 use super::{
-    AttributeMask, ChildLinks, LaneSource, NO_LANE, NO_NAME, Program, ProgramFeatures,
-    SECTION_MASK_COUNT, STEP_MASK_COUNT, SectionIndex, SectionInfo, SectionMask, StepInfo,
-    StepMask, StepPlan, bits, lowercase_packed, packed_name, structural_filters, visit_structural,
+    AttributeMask, ChildLinks, LaneSource, Layout, NO_LANE, NO_NAME, NameKey, Program,
+    ProgramFeatures, SectionIndex, SectionInfo, SectionMask, StepInfo, StepMask, StepPlan, bits,
+    lowercase_packed, packed_name, structural_filters, visit_structural,
 };
 use crate::query::compiler::{
     PredicateMetadata, QuerySection, QuerySectionId, QuerySpec, SelectionKind, Transition,
@@ -32,32 +32,6 @@ impl<'q> Program<'q> {
     }
 }
 
-/// Where each kind of mask starts in the mask arena.
-#[derive(Debug, Clone, Copy)]
-struct Layout {
-    words: usize,
-    section_masks_start: usize,
-    name_masks_start: usize,
-}
-
-impl Layout {
-    fn step_row(self, mask: StepMask) -> Range<usize> {
-        let start = mask as usize * self.words;
-        start..start + self.words
-    }
-
-    fn section_row(self, section: usize, mask: SectionMask) -> Range<usize> {
-        let start =
-            self.section_masks_start + (section * SECTION_MASK_COUNT + mask as usize) * self.words;
-        start..start + self.words
-    }
-
-    fn name_row(self, entry: usize) -> Range<usize> {
-        let start = self.name_masks_start + entry * self.words;
-        start..start + self.words
-    }
-}
-
 /// The program's tables while they are being built.
 struct Tables<'q> {
     layout: Layout,
@@ -77,18 +51,12 @@ impl<'q> Tables<'q> {
     fn new<Q: QuerySpec<'q>>(queries: &'q [Q]) -> Self {
         let step_count: usize = queries.iter().map(|query| query.states().len()).sum();
         let section_count: usize = queries.iter().map(|query| query.queries().len()).sum();
-        let words = bits::words_for(step_count);
-        let section_masks_start = STEP_MASK_COUNT * words;
-        let name_masks_start = section_masks_start + SECTION_MASK_COUNT * words * section_count;
+        let layout = Layout::new(bits::words_for(step_count), section_count);
         Self {
-            layout: Layout {
-                words,
-                section_masks_start,
-                name_masks_start,
-            },
+            layout,
             transitions: Vec::with_capacity(step_count),
             step_sections: Vec::with_capacity(step_count),
-            masks: vec![0; name_masks_start],
+            masks: vec![0; layout.name_masks_start],
             sections: Vec::with_capacity(section_count),
             roots: Vec::new(),
             links: Vec::new(),
@@ -103,10 +71,8 @@ impl<'q> Tables<'q> {
     }
 
     fn set_section(&mut self, section: usize, mask: SectionMask, step: usize) {
-        bits::set(
-            &mut self.masks[self.layout.section_row(section, mask)],
-            step,
-        );
+        let row = self.layout.section_row(SectionIndex(section as u32), mask);
+        bits::set(&mut self.masks[row], step);
     }
 
     /// Number the steps and sections of `query`, and mark each step in the
@@ -308,8 +274,8 @@ impl<'q> Tables<'q> {
                     ),
                     (SectionMask::EntryChild, SectionMask::ChildEntryChild),
                 ] {
-                    let source = layout.section_row(child.index(), entry);
-                    let target = layout.section_row(section, union);
+                    let source = layout.section_row(child, entry);
+                    let target = layout.section_row(SectionIndex(section as u32), union);
                     for word in 0..layout.words {
                         self.masks[target.start + word] |= self.masks[source.start + word];
                     }
@@ -345,8 +311,14 @@ impl<'q> Tables<'q> {
         let mut hashed = Vec::new();
         for (entry, name) in strings.iter().enumerate() {
             match packed_name(name.as_bytes()) {
-                Some(key) => keys.push((lowercase_packed(key), entry as u32)),
-                None => hashed.push((ascii_case_insensitive_hash(name), entry as u32)),
+                Some(packed) => keys.push(NameKey {
+                    key: lowercase_packed(packed),
+                    entry: entry as u32,
+                }),
+                None => hashed.push(NameKey {
+                    key: ascii_case_insensitive_hash(name),
+                    entry: entry as u32,
+                }),
             }
         }
         keys.sort_unstable();
@@ -408,7 +380,7 @@ impl<'q> Tables<'q> {
         }
 
         let mut filter_interest = AttributeMask::default();
-        for filter in structural_filters(&self.transitions) {
+        for filter in structural_filters(self.transitions.iter().copied()) {
             for predicate in filter.as_slice() {
                 let metadata = PredicateMetadata::compile(predicate);
                 let interest = attribute_mask(&metadata, &mut strings, attributes_start);
@@ -417,14 +389,12 @@ impl<'q> Tables<'q> {
         }
 
         Program {
-            words: layout.words,
             steps: steps.into_boxed_slice(),
             sections: self.sections.into_boxed_slice(),
             links: self.links.into_boxed_slice(),
             roots_start: self.roots_start,
             masks: self.masks.into_boxed_slice(),
-            section_masks_start: layout.section_masks_start,
-            name_masks_start: layout.name_masks_start,
+            layout,
             strings: strings.into_boxed_slice(),
             attributes_start,
             name_keys: keys.into_boxed_slice(),
@@ -454,7 +424,7 @@ impl<'q> Tables<'q> {
         let in_step_mask =
             |mask: StepMask| bits::contains(&self.masks[layout.step_row(mask)], step);
         let in_section_mask = |mask: SectionMask| {
-            bits::contains(&self.masks[layout.section_row(section.index(), mask)], step)
+            bits::contains(&self.masks[layout.section_row(section, mask)], step)
         };
         if in_section_mask(SectionMask::EntryDescendant) {
             LaneSource::EntryDescendant
@@ -504,7 +474,7 @@ struct TypeNames<'q> {
     strings: Vec<&'q str>,
     /// Packed keys of short names, sorted, then hashes of long ones; each
     /// with its index into `strings`.
-    keys: Vec<(u64, u32)>,
+    keys: Vec<NameKey>,
     hashes_start: usize,
     /// Bit `n` is set when some name is `n` bytes long.
     lengths: u64,

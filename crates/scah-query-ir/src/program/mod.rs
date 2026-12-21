@@ -98,6 +98,61 @@ pub enum SectionMask {
 
 const SECTION_MASK_COUNT: usize = SectionMask::ChildEntryChild as usize + 1;
 
+/// Where each row of the mask arena sits: every step mask, then
+/// [`SECTION_MASK_COUNT`] masks per section, then one mask per type name.
+/// Every row is `words` long.
+#[derive(Debug, Clone, Copy)]
+struct Layout {
+    words: usize,
+    name_masks_start: usize,
+}
+
+impl Layout {
+    fn new(words: usize, section_count: usize) -> Self {
+        let step_masks_len = STEP_MASK_COUNT * words;
+        let section_masks_len = section_count * SECTION_MASK_COUNT * words;
+        Self {
+            words,
+            name_masks_start: step_masks_len + section_masks_len,
+        }
+    }
+
+    #[inline(always)]
+    fn step_row(self, mask: StepMask) -> Range<usize> {
+        self.row(step_row_start(mask, self.words))
+    }
+
+    #[inline(always)]
+    fn section_row(self, section: SectionIndex, mask: SectionMask) -> Range<usize> {
+        self.row(section_row_start(section, mask, self.words))
+    }
+
+    #[inline(always)]
+    fn name_row(self, entry: usize) -> Range<usize> {
+        self.row(self.name_masks_start + entry * self.words)
+    }
+
+    #[inline(always)]
+    fn row(self, start: usize) -> Range<usize> {
+        start..start + self.words
+    }
+}
+
+/// Where a step mask starts in the mask arena. `words` is a parameter so that
+/// a caller that knows the width statically folds this to a constant.
+#[inline(always)]
+const fn step_row_start(mask: StepMask, words: usize) -> usize {
+    mask as usize * words
+}
+
+/// Where a section mask starts in the mask arena; see [`step_row_start`].
+#[inline(always)]
+const fn section_row_start(section: SectionIndex, mask: SectionMask, words: usize) -> usize {
+    let section_masks_start = STEP_MASK_COUNT * words;
+    let row = section.index() * SECTION_MASK_COUNT + mask as usize;
+    section_masks_start + row * words
+}
+
 /// How a nested-section step learns which scopes its match is anchored in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaneSource {
@@ -202,6 +257,14 @@ impl ChildLinks {
     }
 }
 
+/// A type name's lookup key, its packed bytes when short and its hash when
+/// long, with the name's index into `Program::strings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct NameKey {
+    key: u64,
+    entry: u32,
+}
+
 /// Every query of one parse, compiled into flat step and section tables.
 ///
 /// Storage is grouped by access pattern into a handful of allocations: one
@@ -209,7 +272,6 @@ impl ChildLinks {
 /// one row per step, one row per section, and shared index and string lists.
 #[derive(Debug, Clone)]
 pub struct Program<'q> {
-    words: usize,
     steps: Box<[StepInfo<'q>]>,
     sections: Box<[SectionInfo<'q>]>,
     /// Every section's children, followed by the root sections.
@@ -217,15 +279,14 @@ pub struct Program<'q> {
     roots_start: usize,
 
     masks: Box<[u64]>,
-    section_masks_start: usize,
-    name_masks_start: usize,
+    layout: Layout,
 
     /// Type-selector names, followed by attribute names.
     strings: Box<[&'q str]>,
     attributes_start: usize,
     /// Packed keys of short type names, sorted, then hashes of long ones; each
     /// with its index into `strings`.
-    name_keys: Box<[(u64, u32)]>,
+    name_keys: Box<[NameKey]>,
     hashes_start: usize,
     /// Bit `n` is set when some type name is `n` bytes long (`n < 63`; longer
     /// names share bit 63). Most tags have a length no query name has.
@@ -246,7 +307,7 @@ impl<'q> Program<'q> {
     /// Words per step mask.
     #[inline(always)]
     pub fn words(&self) -> usize {
-        self.words
+        self.layout.words
     }
 
     #[inline(always)]
@@ -263,8 +324,9 @@ impl<'q> Program<'q> {
     /// statically: `words` must equal [`Program::words`].
     #[inline(always)]
     pub fn mask_word(&self, mask: StepMask, word: usize, words: usize) -> u64 {
-        debug_assert_eq!(words, self.words);
-        self.masks[mask as usize * words + word]
+        debug_assert_eq!(words, self.layout.words);
+        debug_assert!(word < words);
+        self.masks[step_row_start(mask, words) + word]
     }
 
     /// Word `word` of a section mask; see [`Program::mask_word`].
@@ -276,16 +338,14 @@ impl<'q> Program<'q> {
         word: usize,
         words: usize,
     ) -> u64 {
-        debug_assert_eq!(words, self.words);
-        self.masks[STEP_MASK_COUNT * words
-            + (section.index() * SECTION_MASK_COUNT + mask as usize) * words
-            + word]
+        debug_assert_eq!(words, self.layout.words);
+        debug_assert!(word < words);
+        self.masks[section_row_start(section, mask, words) + word]
     }
 
     #[inline(always)]
     pub fn mask(&self, mask: StepMask) -> &[u64] {
-        let start = mask as usize * self.words;
-        &self.masks[start..start + self.words]
+        &self.masks[self.layout.step_row(mask)]
     }
 
     /// Steps whose type selector is `name`, compared ASCII case-insensitively.
@@ -293,8 +353,7 @@ impl<'q> Program<'q> {
     #[inline(always)]
     pub fn name_mask(&self, name: &str) -> Option<&[u64]> {
         let entry = self.find_name(name)?;
-        let start = self.name_masks_start + entry * self.words;
-        Some(&self.masks[start..start + self.words])
+        Some(self.name_row(entry))
     }
 
     /// [`Program::name_mask`] for a tag already resolved to `tag`: known tags
@@ -306,11 +365,13 @@ impl<'q> Program<'q> {
         }
         match self.tag_names[tag.index()] {
             NO_NAME => None,
-            entry => {
-                let start = self.name_masks_start + entry as usize * self.words;
-                Some(&self.masks[start..start + self.words])
-            }
+            entry => Some(self.name_row(entry as usize)),
         }
+    }
+
+    #[inline(always)]
+    fn name_row(&self, entry: usize) -> &[u64] {
+        &self.masks[self.layout.name_row(entry)]
     }
 
     #[inline(always)]
@@ -332,13 +393,14 @@ impl<'q> Program<'q> {
         }
         let hashed = &self.name_keys[self.hashes_start..];
         let hash = ascii_case_insensitive_hash(name);
-        let mut index = hashed.partition_point(|(candidate, _)| *candidate < hash);
-        while let Some(&(candidate, entry)) = hashed.get(index) {
-            if candidate != hash {
+        let mut index = hashed.partition_point(|candidate| candidate.key < hash);
+        while let Some(&candidate) = hashed.get(index) {
+            if candidate.key != hash {
                 break;
             }
-            if self.strings[entry as usize].eq_ignore_ascii_case(name) {
-                return Some(entry as usize);
+            let entry = candidate.entry as usize;
+            if self.strings[entry].eq_ignore_ascii_case(name) {
+                return Some(entry);
             }
             index += 1;
         }
@@ -349,13 +411,13 @@ impl<'q> Program<'q> {
     fn find_packed(&self, key: u64) -> Option<usize> {
         let packed = &self.name_keys[..self.hashes_start];
         let index = if packed.len() <= 8 {
-            packed.iter().position(|(candidate, _)| *candidate == key)?
+            packed.iter().position(|candidate| candidate.key == key)?
         } else {
             packed
-                .binary_search_by_key(&key, |(candidate, _)| *candidate)
+                .binary_search_by_key(&key, |candidate| candidate.key)
                 .ok()?
         };
-        Some(packed[index].1 as usize)
+        Some(packed[index].entry as usize)
     }
 
     /// Attribute names indexed by [`AttributeMask::keys`].
@@ -433,9 +495,7 @@ impl<'q> Program<'q> {
 
     #[inline(always)]
     pub fn section_mask(&self, section: SectionIndex, mask: SectionMask) -> &[u64] {
-        let start = self.section_masks_start
-            + (section.index() * SECTION_MASK_COUNT + mask as usize) * self.words;
-        &self.masks[start..start + self.words]
+        &self.masks[self.layout.section_row(section, mask)]
     }
 
     /// Sections nested directly under `section`, in declaration order.
@@ -456,8 +516,7 @@ impl<'q> Program<'q> {
 
     /// Distinct `:nth-child(An+B of S)` filter lists, by identity.
     pub fn structural_filters(&self) -> Vec<&'q LocalSelectorList<'q>> {
-        let transitions: Vec<_> = self.steps.iter().map(|step| step.transition).collect();
-        structural_filters(&transitions)
+        structural_filters(self.steps.iter().map(|step| step.transition))
     }
 
     /// Names whose `:nth-of-type` ordinals must be counted, or `None` when a
@@ -520,7 +579,9 @@ const fn lowercase_packed(key: u64) -> u64 {
     key | (upper >> 2)
 }
 
-fn structural_filters<'q>(transitions: &[&'q Transition<'q>]) -> Vec<&'q LocalSelectorList<'q>> {
+fn structural_filters<'q>(
+    transitions: impl IntoIterator<Item = &'q Transition<'q>>,
+) -> Vec<&'q LocalSelectorList<'q>> {
     let mut filters: Vec<&'q LocalSelectorList<'q>> = Vec::new();
     for transition in transitions {
         visit_structural(transition.predicate(), &mut |structural| {
@@ -675,6 +736,14 @@ mod tests {
         assert!(program.name_mask("div").is_none());
         assert!(program.name_mask("blockquotes").is_none());
         assert!(program.name_mask("sectio").is_none());
+    }
+
+    #[test]
+    fn name_keys_are_compact() {
+        assert_eq!(
+            std::mem::size_of::<NameKey>(),
+            std::mem::size_of::<(u64, u32)>()
+        );
     }
 
     #[test]
