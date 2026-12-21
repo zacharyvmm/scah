@@ -172,8 +172,8 @@ breaking change). Rust code that reads results needs the changes in
 - Tags that end right after their name, such as `<div>`, skip attribute
   parsing in every parse, and rarely taken paths leave the parse loop. On
   documents of empty `div`s, parsing is about 16% faster. ([#102])
-- Full parses skip the whitespace check after each tag and the attribute
-  setup for tags that end immediately after their name.
+- Full parses detect the end of the document during the next tag search,
+  skipping a check for trailing whitespace after every tag.
 - Documents the adaptive policy indexes ahead are now indexed with a SIMD
   structural tape (via simdlex) instead of the full-document event index,
   which is removed. The tape records every `<`, `>`, and quote, and is built

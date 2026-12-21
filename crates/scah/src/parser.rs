@@ -377,13 +377,6 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         reader: &mut Reader<'html>,
     ) {
         let source = reader.source();
-        // A tag ending immediately after its name cannot carry selector
-        // attributes, saved attributes, or hidden-text suppression, so it
-        // needs neither tokenizing nor a search for its end.
-        if source.get(open.attributes_start) == Some(&b'>') {
-            reader.advance_to(open.attributes_start + 1);
-            return;
-        }
         let interest = &mut self.temp_state.attribute_interest;
         interest.clear();
         if has_candidates {
@@ -396,7 +389,12 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         if self.capture.captures_text::<CAPTURE>() {
             interest.require_hidden();
         }
-        let end = if !interest.is_empty() {
+        // A tag ending immediately after its name cannot carry selector
+        // attributes, saved attributes, or hidden-text suppression, so it
+        // needs neither tokenizing nor a search for its end.
+        let end = if source.get(open.attributes_start) == Some(&b'>') {
+            open.attributes_start + 1
+        } else if !interest.is_empty() {
             #[cfg(test)]
             {
                 self.attribute_parse_count += 1;
