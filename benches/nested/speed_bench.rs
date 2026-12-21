@@ -1,75 +1,22 @@
 #[path = "../support/mod.rs"]
+#[allow(dead_code)]
 mod support;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use lexbor_css::HtmlDocument;
-use lol_html::errors::RewritingError;
 use lol_html::{HtmlRewriter, Settings, element, text};
 use lxml::HtmlDocument as LxmlDocument;
-#[allow(unused_imports)]
-use scah::Save;
-use scah::{Program, Query, parse, parse_compiled};
+use scah::{Program, parse, parse_compiled};
 use scraper::{Html, Selector};
-use std::error::Error;
-use std::fmt;
 use std::hint::black_box;
 use support::{
-    PRODUCT_DESCRIPTION_GLOBAL_SELECTOR, PRODUCT_DESCRIPTION_SELECTOR,
-    PRODUCT_RATING_GLOBAL_SELECTOR, PRODUCT_RATING_SELECTOR, PRODUCT_SELECTOR,
-    PRODUCT_TITLE_GLOBAL_SELECTOR, PRODUCT_TITLE_SELECTOR, SPEED_BENCH_SIZES,
-    generate_product_catalog_html,
+    PRODUCT_DESCRIPTION_GLOBAL_SELECTOR, PRODUCT_DESCRIPTION_SELECTOR, PRODUCT_DESCRIPTION_XPATH,
+    PRODUCT_RATING_GLOBAL_SELECTOR, PRODUCT_RATING_SELECTOR, PRODUCT_RATING_XPATH,
+    PRODUCT_SELECTOR, PRODUCT_TITLE_GLOBAL_SELECTOR, PRODUCT_TITLE_SELECTOR, PRODUCT_TITLE_XPATH,
+    PRODUCT_XPATH, SPEED_BENCH_SIZES, StopParsing, comparison_all_query, comparison_first_query,
+    generate_product_catalog_html, stopped_parsing,
 };
 use tl::ParserOptions;
-
-#[derive(Debug)]
-struct StopParsing;
-
-impl fmt::Display for StopParsing {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Stop parsing")
-    }
-}
-
-impl Error for StopParsing {}
-
-const PRODUCT_XPATH: &str = "//div[@class='product']";
-const PRODUCT_TITLE_XPATH: &str = "//div[@class='product']/h1";
-const PRODUCT_RATING_XPATH: &str = "//div[@class='product']/span[@class='rating']";
-const PRODUCT_DESCRIPTION_XPATH: &str = "//div[@class='product']/p[@class='description']";
-const COMPARISON_SAVE: Save = Save {
-    inner_html: true,
-    raw_text: false,
-    text: true,
-    attributes: true,
-};
-
-fn comparison_all_query() -> Query<'static> {
-    Query::all(PRODUCT_SELECTOR, COMPARISON_SAVE)
-        .unwrap()
-        .then(|product| {
-            Ok([
-                product.first(PRODUCT_TITLE_SELECTOR, COMPARISON_SAVE)?,
-                product.first(PRODUCT_RATING_SELECTOR, COMPARISON_SAVE)?,
-                product.first(PRODUCT_DESCRIPTION_SELECTOR, COMPARISON_SAVE)?,
-            ])
-        })
-        .unwrap()
-        .build()
-}
-
-fn comparison_first_query() -> Query<'static> {
-    Query::first(PRODUCT_SELECTOR, COMPARISON_SAVE)
-        .unwrap()
-        .then(|product| {
-            Ok([
-                product.first(PRODUCT_TITLE_SELECTOR, COMPARISON_SAVE)?,
-                product.first(PRODUCT_RATING_SELECTOR, COMPARISON_SAVE)?,
-                product.first(PRODUCT_DESCRIPTION_SELECTOR, COMPARISON_SAVE)?,
-            ])
-        })
-        .unwrap()
-        .build()
-}
 
 fn consume_product(product: scah::ElementRef<'_, '_, '_>) {
     black_box(product.attribute("class"));
@@ -259,20 +206,23 @@ fn bench_nested_all(c: &mut Criterion) {
             b.iter(|| {
                 let mut rewriter = HtmlRewriter::new(
                     Settings::new()
-                        .append_element_content_handler(element!("div.product", |el| {
+                        .append_element_content_handler(element!(PRODUCT_SELECTOR, |el| {
                             black_box(el.get_attribute("class"));
                             Ok(())
                         }))
-                        .append_element_content_handler(text!("div.product > h1", |t| {
-                            black_box(t.as_str());
-                            Ok(())
-                        }))
-                        .append_element_content_handler(text!("div.product > span.rating", |t| {
+                        .append_element_content_handler(text!(PRODUCT_TITLE_GLOBAL_SELECTOR, |t| {
                             black_box(t.as_str());
                             Ok(())
                         }))
                         .append_element_content_handler(text!(
-                            "div.product > p.description",
+                            PRODUCT_RATING_GLOBAL_SELECTOR,
+                            |t| {
+                                black_box(t.as_str());
+                                Ok(())
+                            }
+                        ))
+                        .append_element_content_handler(text!(
+                            PRODUCT_DESCRIPTION_GLOBAL_SELECTOR,
                             |t| {
                                 black_box(t.as_str());
                                 Ok(())
@@ -454,20 +404,23 @@ fn bench_nested_first(c: &mut Criterion) {
             b.iter(|| {
                 let mut rewriter = HtmlRewriter::new(
                     Settings::new()
-                        .append_element_content_handler(element!("div.product", |el| {
+                        .append_element_content_handler(element!(PRODUCT_SELECTOR, |el| {
                             black_box(el.get_attribute("class"));
                             Ok(())
                         }))
-                        .append_element_content_handler(text!("div.product > h1", |t| {
-                            black_box(t.as_str());
-                            Ok(())
-                        }))
-                        .append_element_content_handler(text!("div.product > span.rating", |t| {
+                        .append_element_content_handler(text!(PRODUCT_TITLE_GLOBAL_SELECTOR, |t| {
                             black_box(t.as_str());
                             Ok(())
                         }))
                         .append_element_content_handler(text!(
-                            "div.product > p.description",
+                            PRODUCT_RATING_GLOBAL_SELECTOR,
+                            |t| {
+                                black_box(t.as_str());
+                                Ok(())
+                            }
+                        ))
+                        .append_element_content_handler(text!(
+                            PRODUCT_DESCRIPTION_GLOBAL_SELECTOR,
                             |t| {
                                 black_box(t.as_str());
                                 Err(Box::new(StopParsing))
@@ -476,16 +429,9 @@ fn bench_nested_first(c: &mut Criterion) {
                     |_: &[u8]| {},
                 );
 
-                match rewriter.write(html.as_bytes()) {
-                    Err(RewritingError::ContentHandlerError(err)) => {
-                        if err.downcast_ref::<StopParsing>().is_none() {
-                            panic!("Unexpected error: {}", err);
-                        }
-                    }
-                    Ok(_) => {
-                        rewriter.end().unwrap();
-                    }
-                    Err(err) => panic!("Unexpected rewriting error: {}", err),
+                let write_result = rewriter.write(html.as_bytes());
+                if !stopped_parsing(write_result) {
+                    rewriter.end().unwrap();
                 }
             })
         });

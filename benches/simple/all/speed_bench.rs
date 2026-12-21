@@ -1,3 +1,7 @@
+#[path = "../../support/mod.rs"]
+#[allow(dead_code)]
+mod support;
+
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use lexbor_css::HtmlDocument;
 use lol_html::{HtmlRewriter, Settings, element};
@@ -5,29 +9,10 @@ use lxml::HtmlDocument as LxmlDocument;
 use scah::{Program, Query, Save, parse, parse_compiled};
 use scraper::{Html, Selector};
 use std::hint::black_box;
+use support::{COMPARISON_SAVE, SPEED_BENCH_SIZES, generate_article_list_html};
 use tl::ParserOptions;
 
-const QUERY: &str = black_box("a");
-const COMPARISON_SAVE: Save = Save {
-    inner_html: true,
-    raw_text: false,
-    text: true,
-    attributes: true,
-};
-
-fn generate_html(count: usize) -> String {
-    let mut html = String::with_capacity(count * 100);
-    html.push_str("<html><body><div id='content'>");
-    for i in 0..count {
-        // Added some entities (&lt;) and bold tags (<b>) to make text extraction work harder
-        html.push_str(&format!(
-            r#"<div class="article"><a href="/post/{}"><b>Post</b> &lt;{}&gt;</a></div>"#,
-            i, i
-        ));
-    }
-    html.push_str("</div></body></html>");
-    html
-}
+const QUERY: &str = "a";
 
 fn consume_scah_results(store: &scah::Store<'_, '_>) {
     if let Some(elements) = store.get(QUERY) {
@@ -42,13 +27,13 @@ fn consume_scah_results(store: &scah::Store<'_, '_>) {
 fn bench_comparison(c: &mut Criterion) {
     let mut group = c.benchmark_group("simple_all_selection_comparison");
 
-    for size in [100, 1_000, 10_000].iter() {
-        let content = generate_html(*size);
+    for size in SPEED_BENCH_SIZES {
+        let content = generate_article_list_html(size);
         group.throughput(Throughput::Bytes(content.len() as u64));
 
         group.bench_with_input(
             BenchmarkId::new("scah_query_build_only", size),
-            size,
+            &size,
             |b, _| {
                 b.iter(|| {
                     let query = Query::all(black_box(QUERY), Save::all())
@@ -176,7 +161,6 @@ fn bench_comparison(c: &mut Criterion) {
                 let nodes = doc.select(QUERY);
 
                 for node in nodes.iter() {
-                    // TODO: I need to add attributes and innerhtml for lexbor
                     black_box(node.text_content());
                     black_box(node.inner_html());
                     black_box(node.attributes());

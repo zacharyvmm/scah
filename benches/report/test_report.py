@@ -139,8 +139,8 @@ class ReportTests(unittest.TestCase):
             "simple-all",
             {"date": "2026-10-01"},
             [
-                {"library": "Other", "size": 10000, "mean": 5.0, "stdev": 0.1},
-                {"library": "Scah", "size": 10000, "mean": 2.0, "stdev": 0.1},
+                report.ResultRow(library="Other", size=10000, mean=5.0, stdev=0.1),
+                report.ResultRow(library="Scah", size=10000, mean=2.0, stdev=0.1),
             ],
         )
         text = "intro\n<!-- benchmarks:python -->\nstale\n<!-- /benchmarks:python -->\noutro\n"
@@ -152,6 +152,20 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| Other | 5.00 ms (2.50×) |", rendered)
         self.assertTrue(rendered.endswith("<!-- /benchmarks:python -->\noutro\n"))
         self.assertEqual(report.render_readme(rendered), rendered)
+
+    def test_library_row_uses_each_columns_baseline_spelling(self):
+        columns = [
+            report.Column("simple-all", 100, {"scah": 1.0, "other": 2.0}),
+            report.Column("simple-first", 100, {"Scah": 2.0, "other": 4.0}),
+        ]
+        self.assertEqual(
+            report.library_row("other", columns, "scah"),
+            ["other", "2.00 ms (2.00×)", "4.00 ms (2.00×)"],
+        )
+
+    def test_library_row_skips_ratio_when_baseline_mean_is_zero(self):
+        columns = [report.Column(scenario="simple-all", size=100, means={"scah": 0.0, "other": 2.0})]
+        self.assertEqual(report.library_row("other", columns, "scah"), ["other", "2.00 ms"])
 
 
 if __name__ == "__main__":

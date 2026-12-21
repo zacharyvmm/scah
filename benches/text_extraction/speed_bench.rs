@@ -1,6 +1,6 @@
 //! Benchmarks for the dual text-extraction modes (`raw_text` / `text`).
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use scah::{Query, Save, parse, parse_without_text_capture};
+use scah::{ParseError, Query, Save, Store, parse, parse_without_text_capture};
 use std::hint::black_box;
 
 fn prose_html(paragraphs: usize) -> String {
@@ -149,162 +149,97 @@ fn consume_text(store: &scah::Store<'_, '_>, selector: &str) {
     }
 }
 
-fn bench_text_modes(c: &mut Criterion) {
-    // ── Primary Performance Gate: main parse() vs PR parse() ────────
-    let mut parse_group = c.benchmark_group("text_extraction_parse");
-    parse_group.sample_size(100);
+fn bench_parse_no_text(c: &mut Criterion) {
+    bench_no_text_workloads(c, "text_extraction_parse", |html, queries| {
+        parse(html, queries)
+    });
+}
 
-    for size in [1000usize].iter().copied() {
-        let prose = prose_html(size);
-        parse_group.throughput(Throughput::Bytes(prose.len() as u64));
+fn bench_no_text_api(c: &mut Criterion) {
+    bench_no_text_workloads(c, "text_extraction_no_text_api", |html, queries| {
+        parse_without_text_capture(html, queries)
+    });
+}
 
-        let none_q = &[Query::all("p", Save::none()).unwrap().build()];
-        parse_group.bench_with_input(BenchmarkId::new("no_content", size), &prose, |b, html| {
+// Generic rather than a fn pointer so each group calls its parser directly.
+fn bench_no_text_workloads<ParseFn>(c: &mut Criterion, group_name: &str, parse_fn: ParseFn)
+where
+    ParseFn: for<'h> Fn(&'h str, &'h [Query<'static>]) -> Result<Store<'h, 'h>, ParseError>,
+{
+    let mut group = c.benchmark_group(group_name);
+    group.sample_size(100);
+
+    let size = 1000usize;
+    let prose = prose_html(size);
+    group.throughput(Throughput::Bytes(prose.len() as u64));
+
+    let none_q = &[Query::all("p", Save::none()).unwrap().build()];
+    group.bench_with_input(BenchmarkId::new("no_content", size), &prose, |b, html| {
+        b.iter(|| {
+            let store = parse_fn(black_box(html), black_box(none_q)).unwrap();
+            black_box(store);
+        })
+    });
+
+    let none_no_match_q = &[Query::all("article > span", Save::none()).unwrap().build()];
+    group.bench_with_input(
+        BenchmarkId::new("no_content_no_matches", size),
+        &prose,
+        |b, html| {
             b.iter(|| {
-                let store = parse(black_box(html), black_box(none_q)).unwrap();
+                let store = parse_fn(black_box(html), black_box(none_no_match_q)).unwrap();
                 black_box(store);
             })
-        });
+        },
+    );
 
-        let none_no_match_q = &[Query::all("article > span", Save::none()).unwrap().build()];
-        parse_group.bench_with_input(
-            BenchmarkId::new("no_content_no_matches", size),
-            &prose,
-            |b, html| {
-                b.iter(|| {
-                    let store = parse(black_box(html), black_box(none_no_match_q)).unwrap();
-                    black_box(store);
-                })
-            },
-        );
+    let inner_q = &[Query::all("p", Save::only_inner_html()).unwrap().build()];
+    group.bench_with_input(
+        BenchmarkId::new("inner_html_only", size),
+        &prose,
+        |b, html| {
+            b.iter(|| {
+                let store = parse_fn(black_box(html), black_box(inner_q)).unwrap();
+                black_box(store);
+            })
+        },
+    );
 
-        let inner_q = &[Query::all("p", Save::only_inner_html()).unwrap().build()];
-        parse_group.bench_with_input(
-            BenchmarkId::new("inner_html_only", size),
-            &prose,
-            |b, html| {
-                b.iter(|| {
-                    let store = parse(black_box(html), black_box(inner_q)).unwrap();
-                    black_box(store);
-                })
-            },
-        );
+    let no_match_q = &[Query::all("article > span", Save::only_inner_html())
+        .unwrap()
+        .build()];
+    group.bench_with_input(
+        BenchmarkId::new("inner_html_no_matches", size),
+        &prose,
+        |b, html| {
+            b.iter(|| {
+                let store = parse_fn(black_box(html), black_box(no_match_q)).unwrap();
+                black_box(store);
+            })
+        },
+    );
 
-        let no_match_q = &[Query::all("article > span", Save::only_inner_html())
-            .unwrap()
-            .build()];
-        parse_group.bench_with_input(
-            BenchmarkId::new("inner_html_no_matches", size),
-            &prose,
-            |b, html| {
-                b.iter(|| {
-                    let store = parse(black_box(html), black_box(no_match_q)).unwrap();
-                    black_box(store);
-                })
-            },
-        );
+    let voids = matched_void_html(size);
+    let void_q = &[Query::all("input", Save::none()).unwrap().build()];
+    group.throughput(Throughput::Bytes(voids.len() as u64));
+    group.bench_with_input(
+        BenchmarkId::new("matched_void_no_content", size),
+        &voids,
+        |b, html| {
+            b.iter(|| {
+                let store = parse_fn(black_box(html), black_box(void_q)).unwrap();
+                black_box(store);
+            })
+        },
+    );
+    group.finish();
+}
 
-        let voids = matched_void_html(size);
-        let void_q = &[Query::all("input", Save::none()).unwrap().build()];
-        parse_group.throughput(Throughput::Bytes(voids.len() as u64));
-        parse_group.bench_with_input(
-            BenchmarkId::new("matched_void_no_content", size),
-            &voids,
-            |b, html| {
-                b.iter(|| {
-                    let store = parse(black_box(html), black_box(void_q)).unwrap();
-                    black_box(store);
-                })
-            },
-        );
-    }
-    parse_group.finish();
-
-    // ── Specialized No-Text API: parse_without_text_capture() ────────
-    let mut specialized_group = c.benchmark_group("text_extraction_no_text_api");
-    specialized_group.sample_size(100);
-
-    for size in [1000usize].iter().copied() {
-        let prose = prose_html(size);
-        specialized_group.throughput(Throughput::Bytes(prose.len() as u64));
-
-        let none_q = &[Query::all("p", Save::none()).unwrap().build()];
-        specialized_group.bench_with_input(
-            BenchmarkId::new("no_content", size),
-            &prose,
-            |b, html| {
-                b.iter(|| {
-                    let store =
-                        parse_without_text_capture(black_box(html), black_box(none_q)).unwrap();
-                    black_box(store);
-                })
-            },
-        );
-
-        let none_no_match_q = &[Query::all("article > span", Save::none()).unwrap().build()];
-        specialized_group.bench_with_input(
-            BenchmarkId::new("no_content_no_matches", size),
-            &prose,
-            |b, html| {
-                b.iter(|| {
-                    let store =
-                        parse_without_text_capture(black_box(html), black_box(none_no_match_q))
-                            .unwrap();
-                    black_box(store);
-                })
-            },
-        );
-
-        let inner_q = &[Query::all("p", Save::only_inner_html()).unwrap().build()];
-        specialized_group.bench_with_input(
-            BenchmarkId::new("inner_html_only", size),
-            &prose,
-            |b, html| {
-                b.iter(|| {
-                    let store =
-                        parse_without_text_capture(black_box(html), black_box(inner_q)).unwrap();
-                    black_box(store);
-                })
-            },
-        );
-
-        let no_match_q = &[Query::all("article > span", Save::only_inner_html())
-            .unwrap()
-            .build()];
-        specialized_group.bench_with_input(
-            BenchmarkId::new("inner_html_no_matches", size),
-            &prose,
-            |b, html| {
-                b.iter(|| {
-                    let store =
-                        parse_without_text_capture(black_box(html), black_box(no_match_q)).unwrap();
-                    black_box(store);
-                })
-            },
-        );
-
-        let voids = matched_void_html(size);
-        let void_q = &[Query::all("input", Save::none()).unwrap().build()];
-        specialized_group.throughput(Throughput::Bytes(voids.len() as u64));
-        specialized_group.bench_with_input(
-            BenchmarkId::new("matched_void_no_content", size),
-            &voids,
-            |b, html| {
-                b.iter(|| {
-                    let store =
-                        parse_without_text_capture(black_box(html), black_box(void_q)).unwrap();
-                    black_box(store);
-                })
-            },
-        );
-    }
-    specialized_group.finish();
-
-    // ── Text-Enabled Workloads ───────────────────────────────────────
+fn bench_text_modes(c: &mut Criterion) {
     let mut group = c.benchmark_group("text_extraction_modes");
     group.sample_size(100);
 
-    for size in [100usize, 1_000].iter().copied() {
+    for size in [100usize, 1_000] {
         let prose = prose_html(size);
         group.throughput(Throughput::Bytes(prose.len() as u64));
 
@@ -533,5 +468,10 @@ fn bench_text_modes(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_text_modes);
+criterion_group!(
+    benches,
+    bench_parse_no_text,
+    bench_no_text_api,
+    bench_text_modes
+);
 criterion_main!(benches);

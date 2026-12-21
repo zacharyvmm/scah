@@ -9,16 +9,11 @@ use lxml::HtmlDocument as LxmlDocument;
 use scah::{Program, Query, Save, parse, parse_compiled};
 use scraper::{Html, Selector};
 use std::hint::black_box;
+use support::COMPARISON_SAVE;
 use tl::ParserOptions;
 
 const QUERY: &str = "a";
 const SPEC_HTML_FILE: &str = "html.spec.whatwg.org.html";
-const COMPARISON_SAVE: Save = Save {
-    inner_html: true,
-    raw_text: false,
-    text: true,
-    attributes: true,
-};
 
 fn consume_scah_results(store: &scah::Store<'_, '_>) {
     if let Some(elements) = store.get(QUERY) {
