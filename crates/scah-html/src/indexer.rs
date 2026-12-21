@@ -1,13 +1,10 @@
 use std::ops::Range;
 
-use super::simd_classifier::{BlockClassifier, ClassMasks};
+use super::reader::{find_byte, find_unescaped};
+use super::simd_classifier::BlockClassifier;
 use super::tape_indexer::TapeTagIndexer;
 
-/// Pay SIMD classification only after a scalar probe shows that the current
-/// delimiter span is not one of HTML's common short spans.
-const SCALAR_SEARCH_PREFIX: usize = 32;
 const SIMD_BLOCK_BYTES: usize = 16;
-const ROLLING_WINDOW_BLOCKS: usize = 256;
 const INDEX_AHEAD_MIN_BYTES: usize = 16 * 1024;
 // Attribute-sensitive sampling does more setup work; below this crossover the
 // rolling path is faster even for one long sparse text span.
@@ -218,171 +215,47 @@ impl StructuralSearch for ScalarTagIndexer {
     }
 }
 
-#[derive(Debug, Default)]
-struct MaskCache {
-    source_pointer: usize,
-    source_len: usize,
-    first_block: usize,
-    masks: Vec<ClassMasks>,
-    valid: bool,
-}
-
-impl MaskCache {
-    /// Drop the cached masks, even if the next source has the same address.
-    fn forget(&mut self) {
-        self.valid = false;
-    }
-
-    fn reset_for(&mut self, source: &[u8]) {
-        let source_pointer = source.as_ptr() as usize;
-        if !self.valid || self.source_pointer != source_pointer || self.source_len != source.len() {
-            self.source_pointer = source_pointer;
-            self.source_len = source.len();
-            self.first_block = 0;
-            self.masks.clear();
-            self.valid = true;
-        }
-    }
-
-    fn refill(
-        &mut self,
-        classifier: BlockClassifier,
-        source: &[u8],
-        first_block: usize,
-        block_count: usize,
-    ) {
-        self.reset_for(source);
-        self.first_block = first_block;
-        self.masks.resize(block_count, ClassMasks::default());
-        for (offset, masks) in self.masks.iter_mut().enumerate() {
-            *masks = classifier.classify(source, (first_block + offset) * SIMD_BLOCK_BYTES);
-        }
-    }
-
-    fn contains(&self, block: usize) -> bool {
-        self.valid && block >= self.first_block && block - self.first_block < self.masks.len()
-    }
-
-    fn get(&self, block: usize) -> ClassMasks {
-        self.masks[block - self.first_block]
-    }
-}
-
-/// The rolling SIMD backend: classifies a bounded window of blocks ahead of
-/// each search that outlives the scalar probe.
+/// Search directly for the next delimiter without building a mask buffer.
 #[derive(Debug, Default)]
 pub(crate) struct PackedTagIndexer {
     classifier: BlockClassifier,
-    cache: MaskCache,
-}
-
-impl PackedTagIndexer {
-    fn masks(&mut self, source: &[u8], base: usize) -> ClassMasks {
-        debug_assert_eq!(base % SIMD_BLOCK_BYTES, 0);
-        debug_assert!(base + SIMD_BLOCK_BYTES <= source.len());
-        self.cache.reset_for(source);
-        let block = base / SIMD_BLOCK_BYTES;
-        if !self.cache.contains(block) {
-            let total_blocks = source.len() / SIMD_BLOCK_BYTES;
-            let block_count = ROLLING_WINDOW_BLOCKS.min(total_blocks - block);
-            self.cache
-                .refill(self.classifier, source, block, block_count);
-        }
-        self.cache.get(block)
-    }
-
-    fn find_mask_matching(
-        &mut self,
-        source: &[u8],
-        from: usize,
-        mask_for: impl Fn(ClassMasks) -> u16,
-        mut predicate: impl FnMut(u8) -> bool,
-    ) -> Option<usize> {
-        let mut position = from;
-        let scalar_end = source
-            .len()
-            .min(position.saturating_add(SCALAR_SEARCH_PREFIX));
-        if let Some(offset) = source[position..scalar_end]
-            .iter()
-            .position(|byte| predicate(*byte))
-        {
-            return Some(position + offset);
-        }
-        position = scalar_end;
-
-        while position < source.len() {
-            let base = position & !(SIMD_BLOCK_BYTES - 1);
-            if base + SIMD_BLOCK_BYTES > source.len() {
-                return source[position..]
-                    .iter()
-                    .position(|byte| predicate(*byte))
-                    .map(|offset| position + offset);
-            }
-
-            let offset = position - base;
-            let mut mask = mask_for(self.masks(source, base)) & (u16::MAX << offset);
-            while mask != 0 {
-                let lane = mask.trailing_zeros() as usize;
-                let candidate = base + lane;
-                if predicate(source[candidate]) {
-                    return Some(candidate);
-                }
-                mask &= mask - 1;
-            }
-            position = base + SIMD_BLOCK_BYTES;
-        }
-        None
-    }
-}
-
-impl PackedTagIndexer {
-    fn find_tag_end_matching(
-        &mut self,
-        source: &[u8],
-        from: usize,
-        predicate: impl FnMut(u8) -> bool,
-    ) -> Option<usize> {
-        self.find_mask_matching(source, from, |masks| masks.tag_end, predicate)
-    }
 }
 
 impl StructuralSearch for PackedTagIndexer {
+    #[inline]
     fn find_byte(&mut self, source: &[u8], from: usize, needle: u8) -> Option<usize> {
-        debug_assert!(matches!(needle, b'<' | b'>' | b'\'' | b'"'));
         if needle == b'<' {
             self.classifier.find_less_than(source, from)
         } else {
-            self.find_tag_end_matching(source, from, |byte| byte == needle)
+            find_byte(source, from, needle)
         }
     }
 
-    fn find_tag_end(&mut self, source: &[u8], from: usize) -> usize {
-        let mut position = from;
-        let mut quote = None;
-
-        while let Some(candidate) =
-            self.find_tag_end_matching(source, position, |byte| matches!(byte, b'\'' | b'"' | b'>'))
-        {
-            let byte = source[candidate];
-            match quote {
-                Some(delimiter) if byte == delimiter => {
-                    let mut backslashes = 0;
-                    let mut scan = candidate;
-                    while scan > 0 && source[scan - 1] == b'\\' {
-                        backslashes += 1;
-                        scan -= 1;
-                    }
-                    if backslashes % 2 == 0 {
-                        quote = None;
-                    }
-                }
-                Some(_) => {}
-                None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
-                None => return candidate + 1,
+    fn find_tag_end(&mut self, source: &[u8], mut from: usize) -> usize {
+        // Most attribute names and the gap before `>` are short.
+        // Check those inline, then search longer spans in bulk.
+        while from < source.len() {
+            let bytes = &source[from..];
+            let n = bytes.len().min(16);
+            let Some(offset) = bytes[..n]
+                .iter()
+                .position(|&b| matches!(b, b'\'' | b'"' | b'>'))
+                .or_else(|| memchr::memchr3(b'\'', b'"', b'>', &bytes[n..]).map(|i| i + n))
+            else {
+                break;
+            };
+            let at = from + offset;
+            let byte = source[at];
+            if byte == b'>' {
+                return at + 1;
             }
-            position = candidate + 1;
+            // Inside quotes only an unescaped matching quote ends the value.
+            let end = find_unescaped(source, at + 1, byte, b'\\');
+            if end == source.len() {
+                break;
+            }
+            from = end + 1;
         }
-
         source.len()
     }
 }
@@ -392,20 +265,23 @@ fn is_html_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | 0x0C | b'\r')
 }
 
-/// The name of a close tag whose content spans `content_start..gt`.
+/// Read the name of a close tag, stopping at its end or the first attribute.
 ///
 /// The name ends at whitespace or `/`, as in the tokenizer's tag name state:
 /// anything after it (`</div class=x>`, `</x/y>`) is ignored rather than
 /// becoming part of the name. Quotes and `=` stay in the name, so
 /// `</div=x>` does not close a `div`. Leading whitespace is skipped.
 #[inline]
-fn close_tag_name(source: &[u8], content_start: usize, gt: usize) -> (usize, usize) {
+fn close_tag_name(source: &[u8], content_start: usize) -> (usize, usize) {
     let mut name_start = content_start;
-    while name_start < gt && is_html_whitespace(source[name_start]) {
+    while name_start < source.len() && is_html_whitespace(source[name_start]) {
         name_start += 1;
     }
     let mut name_end = name_start;
-    while name_end < gt && !is_html_whitespace(source[name_end]) && source[name_end] != b'/' {
+    while let Some(&byte) = source.get(name_end) {
+        if matches!(byte, b'>' | b'/') || is_html_whitespace(byte) {
+            break;
+        }
         name_end += 1;
     }
     (name_start, name_end)
@@ -562,6 +438,7 @@ pub(crate) fn find_raw_text_close_packed(
     None
 }
 
+#[inline(always)]
 pub(crate) fn next_event(
     search: &mut impl StructuralSearch,
     source: &[u8],
@@ -581,12 +458,16 @@ pub(crate) fn next_event(
 
         return match source.get(position).copied() {
             Some(b'/') => {
-                let content_start = position + 1;
-                let gt = search
-                    .find_byte(source, content_start, b'>')
-                    .unwrap_or(source.len());
-                let (name_start, name_end) = close_tag_name(source, content_start, gt);
-                let end = close_tag_end(source, name_end, gt);
+                let (name_start, name_end) = close_tag_name(source, position + 1);
+                // A normal </name> needs just the name scan.
+                let end = if source.get(name_end) == Some(&b'>') {
+                    name_end + 1
+                } else {
+                    let gt = search
+                        .find_byte(source, name_end, b'>')
+                        .unwrap_or(source.len());
+                    close_tag_end(source, name_end, gt)
+                };
                 Some(TagEvent::Complete(TagSpan {
                     start,
                     end,
@@ -647,11 +528,7 @@ impl TagIndexer for ScalarTagIndexer {
 }
 
 impl TagIndexer for PackedTagIndexer {
-    fn prepare(&mut self, source: &[u8]) {
-        self.cache.forget();
-        self.cache.reset_for(source);
-    }
-
+    #[inline(always)]
     fn next(&mut self, source: &[u8], from: usize) -> Option<TagEvent> {
         next_event(self, source, from)
     }
@@ -865,15 +742,7 @@ fn sample_ahead_windows(
         let end = start + bytes;
 
         current.bytes = bytes;
-        current.less_than_count = (start..end)
-            .step_by(SIMD_BLOCK_BYTES)
-            .map(|block_start| {
-                classifier
-                    .classify(source, block_start)
-                    .less_than
-                    .count_ones() as usize
-            })
-            .sum::<usize>();
+        current.less_than_count = classifier.count_less_than(&source[start..end]);
         if policy.measures_markup {
             let markup = measure_window_markup(source, start, end);
             current.markup = Some(markup);
@@ -963,7 +832,6 @@ impl Default for AutoTagIndexer {
 impl AutoTagIndexer {
     pub fn new(mode: IndexingMode, attributes_may_be_parsed: bool) -> Self {
         let classifier = BlockClassifier::default();
-        let accelerated = classifier.is_accelerated();
         let index_ahead_policy = if attributes_may_be_parsed {
             IndexAheadPolicy::ATTRIBUTE_SENSITIVE
         } else {
@@ -971,7 +839,9 @@ impl AutoTagIndexer {
         };
         Self {
             scalar: ScalarTagIndexer,
-            rolling: accelerated.then(PackedTagIndexer::default),
+            rolling: classifier
+                .is_accelerated()
+                .then_some(PackedTagIndexer { classifier }),
             tape: None,
             mode,
             index_ahead_policy,
@@ -981,13 +851,6 @@ impl AutoTagIndexer {
     #[cfg(test)]
     fn indexes_ahead(&self) -> bool {
         self.tape.is_some()
-    }
-
-    #[cfg(test)]
-    fn rolling_mask_capacity(&self) -> usize {
-        self.rolling
-            .as_ref()
-            .map_or(0, |indexer| indexer.cache.masks.capacity())
     }
 
     fn build_tape(&mut self, source: &[u8]) {
@@ -1008,9 +871,6 @@ impl TagIndexer for AutoTagIndexer {
     #[inline]
     fn prepare(&mut self, source: &[u8]) {
         self.tape = None;
-        if let Some(rolling) = &mut self.rolling {
-            rolling.prepare(source);
-        }
 
         let index_ahead = match self.mode {
             IndexingMode::Rolling => false,
@@ -1024,7 +884,7 @@ impl TagIndexer for AutoTagIndexer {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn next(&mut self, source: &[u8], from: usize) -> Option<TagEvent> {
         if let Some(indexer) = &mut self.tape {
             indexer.next(source, from)
@@ -1263,43 +1123,27 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_tag_search_does_not_materialize_rolling_masks() {
-        let mut packed = PackedTagIndexer::default();
-        let short = "short text<a>";
-        assert!(matches!(
-            packed.next(short.as_bytes(), 0),
-            Some(TagEvent::Open(_))
-        ));
-        assert!(
-            packed.cache.masks.is_empty(),
-            "short search should remain scalar"
-        );
-
-        let long = format!("{}<a>", "x".repeat(SCALAR_SEARCH_PREFIX + 32));
-        assert!(matches!(
-            packed.next(long.as_bytes(), 0),
-            Some(TagEvent::Open(_))
-        ));
-        assert!(
-            packed.cache.masks.is_empty(),
-            "ordinary tag search should use the direct less-than classifier"
-        );
-    }
-
-    #[test]
-    fn rolling_mode_overwrites_and_reuses_its_bounded_mask_buffer() {
-        let source = "x".repeat((ROLLING_WINDOW_BLOCKS * 2 + 4) * SIMD_BLOCK_BYTES);
-        let mut packed = PackedTagIndexer::default();
-        let first = packed.masks(source.as_bytes(), 0);
-        let allocation = packed.cache.masks.as_ptr();
-
-        let next_block = ROLLING_WINDOW_BLOCKS + 1;
-        let second = packed.masks(source.as_bytes(), next_block * SIMD_BLOCK_BYTES);
-
-        assert_eq!(first, second);
-        assert_eq!(packed.cache.first_block, next_block);
-        assert_eq!(packed.cache.masks.as_ptr(), allocation);
-        assert_eq!(packed.cache.masks.len(), ROLLING_WINDOW_BLOCKS);
+    fn rolling_search_skips_long_quoted_values() {
+        for len in [0, 7, 15, 16, 31, 32, 63, 64, 4096, 8193] {
+            let value = "x".repeat(len);
+            for tail in [
+                r#"\'>still inside' title="a>b">"#,
+                r#"\\'>after"#,
+                r#"\'>unterminated"#,
+            ] {
+                let html = format!("<a data-long-attribute-name='{value}{tail}");
+                let bytes = html.as_bytes();
+                let mut packed = PackedTagIndexer::default();
+                let Some(TagEvent::Open(open)) = packed.next(bytes, 0) else {
+                    panic!("expected an opening tag")
+                };
+                assert_eq!(
+                    packed.finish_open(bytes, &open),
+                    open.finish(bytes),
+                    "len={len}, tail={tail:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1561,7 +1405,6 @@ mod tests {
 
     #[test]
     fn prepare_forgets_a_document_whose_buffer_is_reused() {
-        // Long enough for the rolling indexer's SIMD windows.
         let first = "x".repeat(4096);
         let second = format!("{}<p>", "x".repeat(4093));
         for mode in [IndexingMode::Rolling, IndexingMode::ForcedTape] {
@@ -1580,18 +1423,16 @@ mod tests {
     }
 
     #[test]
-    fn early_exit_raw_text_search_avoids_a_rolling_mask_buffer() {
+    fn early_exit_raw_text_search_stays_on_the_rolling_path() {
         let source = format!("{} </script>", "x".repeat(INDEX_AHEAD_MIN_BYTES));
         let expected = source.find("</script>").unwrap();
         let mut indexer = AutoTagIndexer::new(IndexingMode::Rolling, false);
 
         indexer.prepare(source.as_bytes());
         assert!(!indexer.indexes_ahead());
-        assert_eq!(indexer.rolling_mask_capacity(), 0);
         assert_eq!(
             indexer.find_raw_text_close(source.as_bytes(), 0, "</script"),
             Some(expected)
         );
-        assert_eq!(indexer.rolling_mask_capacity(), 0);
     }
 }

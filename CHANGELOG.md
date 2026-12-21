@@ -178,6 +178,8 @@ breaking change). Rust code that reads results needs the changes in
   lazily in windows, so a parse that stops early only indexes what it read.
   Dense documents keep the rolling indexer. On a 409 KB prose page, finding
   every link is about 1.9× faster. ([#115])
+- Documents scanned one tag at a time now search directly for delimiters.
+  Long quoted attributes no longer require a buffer of delimiter masks.
 - Python wheels and Node addons are built with profile-guided optimization,
   trained through each binding on `crates/bindings/pgo`. On the binding
   performance gate's workloads, Python parses 19–22% faster and Node 7–12%

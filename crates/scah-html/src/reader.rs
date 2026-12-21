@@ -1,5 +1,79 @@
 use std::ops::Range;
 
+/// On little-endian NEON, check one block inline. Narrowing each pair
+/// of comparison bytes to its middle eight bits leaves four bits per
+/// byte, in source order. Most tag and quote searches end in this block.
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline(always)]
+pub(crate) fn find_byte(source: &[u8], from: usize, needle: u8) -> Option<usize> {
+    use std::arch::aarch64::*;
+    let bytes = &source[from..];
+    let Some(block) = bytes.first_chunk::<16>() else {
+        return bytes.iter().position(|&b| b == needle).map(|i| from + i);
+    };
+    // SAFETY: the target has NEON and `block` contains all 16 bytes.
+    let mask = unsafe {
+        let matches = vceqq_u8(vld1q_u8(block.as_ptr()), vdupq_n_u8(needle));
+        let packed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(matches));
+        vget_lane_u64::<0>(vreinterpret_u64_u8(packed))
+    };
+    if mask != 0 {
+        return Some(from + mask.trailing_zeros() as usize / 4);
+    }
+    find_long(&bytes[16..], needle).map(|i| from + 16 + i)
+}
+
+// Keep the bulk search out of the short-span path in the parse loop.
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline(never)]
+fn find_long(bytes: &[u8], needle: u8) -> Option<usize> {
+    memchr::memchr(needle, bytes)
+}
+
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
+/// Probe short spans inline before dispatching to the vectorized search.
+#[inline]
+pub(crate) fn find_byte(source: &[u8], from: usize, needle: u8) -> Option<usize> {
+    let bytes = &source[from..];
+    // On other platforms keep using memchr directly for text spans.
+    if needle == b'<' {
+        return memchr::memchr(needle, bytes).map(|i| from + i);
+    }
+    let n = bytes.len().min(8);
+    if let Some(offset) = bytes[..n].iter().position(|&b| b == needle) {
+        return Some(from + offset);
+    }
+    memchr::memchr(needle, &bytes[n..]).map(|offset| from + n + offset)
+}
+
+/// Both tokenizing an attribute and skipping it must agree about escaped quotes.
+#[inline]
+pub(crate) fn find_unescaped(source: &[u8], mut from: usize, delimiter: u8, escape: u8) -> usize {
+    while let Some(candidate) = find_byte(source, from, delimiter) {
+        let mut start = candidate;
+        while start > 0 && source[start - 1] == escape {
+            start -= 1;
+        }
+        if (candidate - start).is_multiple_of(2) {
+            return candidate;
+        }
+        from = candidate + 1;
+    }
+    source.len()
+}
+
 /// A byte cursor over a string.
 ///
 /// The cursor moves by bytes, but [`slice`](Reader::slice) only returns
@@ -124,34 +198,7 @@ impl<'a> Reader<'a> {
     /// `source.len()` if no unescaped delimiter was found.
     #[inline]
     pub fn next_until_unescaped(&mut self, delimiter: u8, escape: u8) {
-        let len = self.source().len();
-
-        while self.position < len {
-            let slice = &self.source()[self.position..];
-            match slice.iter().position(|&b| b == delimiter) {
-                None => {
-                    self.position = len;
-                    return;
-                }
-                Some(offset) => {
-                    let candidate = self.position + offset;
-
-                    let mut escape_run_len = 0usize;
-                    let mut scan = candidate;
-                    while scan > 0 && self.source()[scan - 1] == escape {
-                        escape_run_len += 1;
-                        scan -= 1;
-                    }
-
-                    if escape_run_len.is_multiple_of(2) {
-                        self.position = candidate;
-                        return;
-                    }
-
-                    self.position = candidate + 1;
-                }
-            }
-        }
+        self.position = find_unescaped(self.source(), self.position, delimiter, escape);
     }
 
     #[inline]
@@ -318,6 +365,32 @@ mod tests {
         // Content before the unescaped quote includes the escaped quote.
         assert_eq!(reader.slice(0..reader.get_position()), r#"abc\"def"#);
         assert_eq!(reader.peek(), Some(b'"'));
+    }
+
+    #[test]
+    fn byte_search_finds_the_first_match_at_every_alignment() {
+        for needle in [b'<', b'>', b'\'', b'"', 0, 255] {
+            let mut bytes = [b'x'; 80];
+            for index in [0, 15, 16, 32, 65] {
+                bytes[index] = needle;
+            }
+            for from in 0..=bytes.len() {
+                let expected = (from..bytes.len()).find(|&i| bytes[i] == needle);
+                assert_eq!(find_byte(&bytes, from, needle), expected, "from={from}");
+            }
+        }
+    }
+
+    #[test]
+    fn escaped_quotes_across_the_short_probe_and_long_search() {
+        for len in [6, 7, 8, 15, 16, 63, 64, 4096] {
+            let value = format!(r#"{}\"inside\\"#, "x".repeat(len));
+            let input = format!(r#"="{value}" next"#);
+            let mut reader = Reader::new(&input);
+            reader.advance_to(2);
+            reader.next_until_unescaped(b'"', b'\\');
+            assert_eq!(reader.slice(2..reader.get_position()), value);
+        }
     }
 
     #[test]
