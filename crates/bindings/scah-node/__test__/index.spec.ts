@@ -338,6 +338,106 @@ test('build can be reused without consuming the builder', () => {
   expect(store2.get('a')![0].text).toBe('2')
 })
 
+test('builder methods return the builder they were called on', () => {
+  const builder = Query.all('main')
+  expect(builder.all('a')).toBe(builder)
+  expect(builder.first('b')).toBe(builder)
+  expect(builder.then((q) => [q.all('c')])).toBe(builder)
+})
+
+test('a builder kept from a chain shares later calls', () => {
+  const html = '<x><y><z>1</z></y></x>'
+  const a = Query.all('x')
+  const b = a.all('y')
+  a.first('z', { text: true })
+
+  const y = parse(html, [b.build()]).get('x')![0].get('y')[0]
+  expect(y.get('z').map((z) => z.text)).toEqual(['1'])
+})
+
+test('chained calls nest each selector under the last', () => {
+  const html = '<x><y><z>1</z></y><z>2</z></x>'
+  const query = Query.all('x').all('y').first('z', { text: true }).build()
+
+  const y = parse(html, [query]).get('x')![0].get('y')[0]
+  expect(y.get('z').map((z) => z.text)).toEqual(['1'])
+})
+
+test('then copies a child builder as it is when the callback returns', () => {
+  const html = '<div id="a"><div id="b"><div id="c"></div></div></div>'
+  const builder = Query.all('div')
+  builder.then(() => [builder])
+
+  const divs = parse(html, [builder.build()]).get('div')!
+  expect(divs.map((div) => div.id)).toEqual(['a', 'b', 'c'])
+  expect(divs[0].get('div').map((div) => div.id)).toEqual(['b', 'c'])
+})
+
+test('then accepts a chained child and calls on its own builder', () => {
+  const html = '<main><span><a><b>1</b></a></span><a><b>2</b></a></main>'
+  const builder = Query.all('main')
+  builder.then((q) => {
+    builder.all('span')
+    return [q.all('a').all('b', { text: true })]
+  })
+
+  const span = parse(html, [builder.build()]).get('main')![0].get('span')[0]
+  expect(
+    span
+      .get('a')[0]
+      .get('b')
+      .map((b) => b.text),
+  ).toEqual(['1'])
+})
+
+test('save getters can re-enter the same builder through a chain alias', () => {
+  for (const method of ['all', 'first'] as const) {
+    const builder = Query.all('main')
+    const alias = builder.all('section')
+    const html = '<main><section><a>link</a></section></main>'
+    const result = builder[method]('a', {
+      get text() {
+        expect(parse(html, [alias.build()]).length).toBe(2)
+        return true
+      },
+    })
+    expect(result).toBe(alias)
+    const section = parse(html, [builder.build()]).get('main')![0].get('section')[0]
+    expect(section.get('a')[0].text).toBe('link')
+  }
+})
+
+test('then can build and extend a chain alias before attaching its children', () => {
+  const builder = Query.all('main')
+  const alias = builder.all('section')
+  const html = '<main><section><a><b></b></a></section></main>'
+  expect(
+    builder.then((factory) => {
+      expect(parse(html, [alias.build()]).length).toBe(2)
+      alias.then((inner) => [inner.all('a')])
+      return [factory.all('b')]
+    }),
+  ).toBe(alias)
+  const section = parse(html, [builder.build()]).get('main')![0].get('section')[0]
+  expect(section.get('a')[0].get('b')).toHaveLength(1)
+})
+
+test('then rejects a callback result that is not an array of builders', () => {
+  const callbacks = [
+    (q: QueryFactory) => [q],
+    () => [{}],
+    () => [1],
+    () => [Query.all('a').build()],
+    () => [Object.create(QueryBuilder.prototype)],
+  ]
+  for (const callback of callbacks) {
+    const typed = callback as unknown as (q: QueryFactory) => QueryBuilder[]
+    expect(() => Query.all('main').then(typed)).toThrow('a `then` callback must return an array of QueryBuilder')
+  }
+  const notArray = (() => null) as unknown as (q: QueryFactory) => QueryBuilder[]
+  expect(() => Query.all('main').then(notArray)).toThrow()
+})
+
 test('one query can be shared by several parses', () => {
   const q = Query.all('a', { text: true }).build()
   const stores = ['<a>1</a>', '<a>2</a>', '<a>3</a>'].map((html) => parse(html, [q]))

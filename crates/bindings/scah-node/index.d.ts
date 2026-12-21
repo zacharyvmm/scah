@@ -66,18 +66,20 @@ export type JsQueryStatic = Query
 export declare class QueryBuilder {
   /**
    * Add a child query that keeps every match of `selector` inside each
-   * match of the last selector.
+   * match of the last selector. Returns this builder.
    */
   all(selector: string, save?: Save | undefined | null): QueryBuilder
   /**
    * Add a child query that keeps the first match of `selector` inside each
-   * match of the last selector.
+   * match of the last selector. Returns this builder.
    */
   first(selector: string, save?: Save | undefined | null): QueryBuilder
   /**
    * Add the child queries that `callback(factory)` returns. They match
    * inside each match of the last selector; build them with `factory.all()`
-   * and `factory.first()`.
+   * and `factory.first()`. Each child is copied as it is when `callback`
+   * returns, so returning this builder adds a copy of it. Returns this
+   * builder.
    */
   then(callback: (factory: QueryFactory) => Array<QueryBuilder>): QueryBuilder
   /**
