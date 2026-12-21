@@ -287,31 +287,7 @@ impl<'query> QueryBuilder<'query> {
     /// Returns [`SelectorParseError`] if `query` is not a selector scah can
     /// evaluate.
     pub fn all(mut self, query: &'query str, save: Save) -> Result<Self, SelectorParseError> {
-        assert!(!self.selection.is_empty());
-
-        let current_state_len = self.states.len();
-        let paths = Transition::generate_scoped_transition_paths_from_string(query)?;
-        let mut states = Vec::new();
-        let mut alternatives = Vec::new();
-        for path in paths {
-            let start = TransitionId(current_state_len + states.len());
-            states.extend(path);
-            alternatives.push(start..TransitionId(current_state_len + states.len()));
-        }
-
-        let parent_index = QuerySectionId(self.selection.len() - 1);
-        let range = alternatives.first().unwrap().start..alternatives.last().unwrap().end;
-        self.selection.push(QuerySection::new(
-            query,
-            save,
-            SelectionKind::All,
-            range,
-            Some(parent_index),
-        ));
-
-        self.states.append(&mut states);
-        self.alternatives.push(alternatives);
-
+        self.push_child(query, save, SelectionKind::All)?;
         Ok(self)
     }
 
@@ -325,95 +301,79 @@ impl<'query> QueryBuilder<'query> {
     /// Returns [`SelectorParseError`] if `query` is not a selector scah can
     /// evaluate.
     pub fn first(mut self, query: &'query str, save: Save) -> Result<Self, SelectorParseError> {
-        assert!(!self.selection.is_empty());
-
-        let current_state_len = self.states.len();
-        let paths = Transition::generate_scoped_transition_paths_from_string(query)?;
-        let mut states = Vec::new();
-        let mut alternatives = Vec::new();
-        for path in paths {
-            let start = TransitionId(current_state_len + states.len());
-            states.extend(path);
-            alternatives.push(start..TransitionId(current_state_len + states.len()));
-        }
-
-        let parent_index = QuerySectionId(self.selection.len() - 1);
-        let range = alternatives.first().unwrap().start..alternatives.last().unwrap().end;
-        self.selection.push(QuerySection::new(
-            query,
-            save,
-            SelectionKind::First,
-            range,
-            Some(parent_index),
-        ));
-
-        self.states.append(&mut states);
-        self.alternatives.push(alternatives);
-
+        self.push_child(query, save, SelectionKind::First)?;
         Ok(self)
     }
 
-    /// Append a child selector that matches only the **first** occurrence.
+    fn push_child(
+        &mut self,
+        query: &'query str,
+        save: Save,
+        kind: SelectionKind,
+    ) -> Result<(), SelectorParseError> {
+        assert!(!self.selection.is_empty());
+
+        let paths = Transition::generate_scoped_transition_paths_from_string(query)?;
+        let parent = QuerySectionId(self.selection.len() - 1);
+        self.push_section(query, save, kind, Some(parent), paths);
+        Ok(())
+    }
+
+    /// Adds one section whose selector-list alternatives are `paths`, laid
+    /// out back to back at the end of `states`.
+    pub(super) fn push_section(
+        &mut self,
+        source: &'query str,
+        save: Save,
+        kind: SelectionKind,
+        parent: Option<QuerySectionId>,
+        paths: Vec<Vec<Transition<'query>>>,
+    ) -> QuerySectionId {
+        let section_start = TransitionId(self.states.len());
+        let mut section_alternatives = Vec::with_capacity(paths.len());
+        for path in paths {
+            let path_start = TransitionId(self.states.len());
+            self.states.extend(path);
+            section_alternatives.push(path_start..TransitionId(self.states.len()));
+        }
+        let range = section_start..TransitionId(self.states.len());
+
+        let section = QuerySectionId(self.selection.len());
+        self.selection
+            .push(QuerySection::new(source, save, kind, range, parent));
+        self.alternatives.push(section_alternatives);
+        section
+    }
+
+    /// Moves every section of `other` under `parent`, after the children
+    /// `parent` already has.
     ///
-    /// Enables early-exit optimisation for this branch of the query tree.
+    /// Those children are found from the section right after `parent`, so
+    /// `parent`'s subtree must end at the last section, as it does inside
+    /// [`Self::then`] or when sections are appended in pre-order.
     ///
+    /// # Errors
+    ///
+    /// Returns [`SelectorParseError`] if `other` starts with a `:scope`
+    /// anchor scah cannot evaluate under a parent.
     pub fn append(
         &mut self,
         parent: QuerySectionId,
         mut other: Self,
     ) -> Result<(), SelectorParseError> {
         other.scope_root()?;
-        let state_length = self.states.len();
-        let selection_length = self.selection.len();
 
-        let mut last_sibling: Option<QuerySectionId> = {
-            if parent.index() + 1 == self.selection.len() {
-                None
-            } else {
-                let mut sibling_index = QuerySectionId(parent.index() + 1);
-                while self.selection[sibling_index.index()].next_sibling.is_some() {
-                    sibling_index = self.selection[sibling_index.index()].next_sibling.unwrap();
-                }
-
-                Some(sibling_index)
-            }
-        };
-        for alternatives in &mut other.alternatives {
-            for range in alternatives {
-                range.start = TransitionId(range.start.index() + state_length);
-                range.end = TransitionId(range.end.index() + state_length);
-            }
+        let state_offset = self.states.len();
+        let shift = |id: TransitionId| TransitionId(id.index() + state_offset);
+        for range in other.alternatives.iter_mut().flatten() {
+            *range = shift(range.start)..shift(range.end);
         }
-        for index in 0..other.selection.len() {
-            let query = &mut other.selection[index];
-            query.range.start = TransitionId(query.range.start.index() + state_length);
-            query.range.end = TransitionId(query.range.end.index() + state_length);
-            if let Some(next_sibling) = query.next_sibling {
-                query.next_sibling = Some(QuerySectionId(next_sibling.index() + selection_length));
-            }
-
-            if let Some(idx) = query.parent {
-                query.parent = Some(QuerySectionId(idx.index() + selection_length));
-            } else {
-                query.parent = Some(parent);
-
-                let current_index = QuerySectionId(selection_length + index);
-                last_sibling = match last_sibling {
-                    Some(sibling) => {
-                        if sibling.index() < selection_length {
-                            self.selection[sibling.index()].next_sibling = Some(current_index);
-                        } else {
-                            other.selection[sibling.index() - selection_length].next_sibling =
-                                Some(current_index);
-                        }
-                        Some(current_index)
-                    }
-                    None => Some(current_index),
-                };
-            }
+        for section in &mut other.selection {
+            section.range = shift(section.range.start)..shift(section.range.end);
         }
+
+        graft_sections(&mut self.selection, parent, other.selection);
         self.states.append(&mut other.states);
-        self.selection.append(&mut other.selection);
         self.alternatives.append(&mut other.alternatives);
         Ok(())
     }
@@ -448,11 +408,71 @@ impl<'query> QueryBuilder<'query> {
         let factory = QueryFactory {};
         let children = func(factory)?;
 
-        let current_index = QuerySectionId(self.selection.len() - 1);
+        let parent = QuerySectionId(self.selection.len() - 1);
         for child in children {
-            self.append(current_index, child)?;
+            self.append(parent, child)?;
         }
         Ok(self)
+    }
+}
+
+/// The tree links shared by [`QuerySection`] and the lazy builder's
+/// sections, so both builders graft children the same way.
+pub(super) trait SectionLinks {
+    fn parent_mut(&mut self) -> &mut Option<QuerySectionId>;
+    fn next_sibling_mut(&mut self) -> &mut Option<QuerySectionId>;
+}
+
+impl SectionLinks for QuerySection<'_> {
+    fn parent_mut(&mut self) -> &mut Option<QuerySectionId> {
+        &mut self.parent
+    }
+
+    fn next_sibling_mut(&mut self) -> &mut Option<QuerySectionId> {
+        &mut self.next_sibling
+    }
+}
+
+/// Appends `children` to `sections`, renumbers their links, and chains
+/// their roots under `parent` after its existing children.
+pub(super) fn graft_sections<Section: SectionLinks>(
+    sections: &mut Vec<Section>,
+    parent: QuerySectionId,
+    mut children: Vec<Section>,
+) {
+    // Sections are stored in pre-order and `parent`'s subtree ends at the
+    // last section, so a parent with children has its first child next.
+    let first_child = QuerySectionId(parent.index() + 1);
+    let parent_has_children = first_child.index() != sections.len();
+    let mut last_child = None;
+    if parent_has_children {
+        let mut child = first_child;
+        while let Some(next_sibling) = *sections[child.index()].next_sibling_mut() {
+            child = next_sibling;
+        }
+        last_child = Some(child);
+    }
+
+    let section_offset = sections.len();
+    let shift = |id: QuerySectionId| QuerySectionId(id.index() + section_offset);
+    sections.append(&mut children);
+    for index in section_offset..sections.len() {
+        let section = &mut sections[index];
+        let next_sibling = section.next_sibling_mut();
+        *next_sibling = next_sibling.map(shift);
+
+        let parent_link = section.parent_mut();
+        if let Some(grafted_parent) = *parent_link {
+            *parent_link = Some(shift(grafted_parent));
+            continue;
+        }
+
+        *parent_link = Some(parent);
+        let grafted_root = QuerySectionId(index);
+        if let Some(previous_child) = last_child {
+            *sections[previous_child.index()].next_sibling_mut() = Some(grafted_root);
+        }
+        last_child = Some(grafted_root);
     }
 }
 

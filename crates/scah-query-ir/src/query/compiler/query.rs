@@ -249,21 +249,13 @@ impl<'query> Query<'query> {
         } else {
             Transition::generate_transition_paths_from_string(query)?
         };
-        let mut states = Vec::new();
-        let mut alternatives = Vec::new();
-        for path in paths {
-            let start = TransitionId(states.len());
-            states.extend(path);
-            alternatives.push(start..TransitionId(states.len()));
-        }
-        let range = alternatives.first().unwrap().start..alternatives.last().unwrap().end;
-        let queries = vec![QuerySection::new(query, save, kind, range, None)];
-
-        Ok(QueryBuilder {
-            states,
-            selection: queries,
-            alternatives: vec![alternatives],
-        })
+        let mut builder = QueryBuilder {
+            states: Vec::new(),
+            selection: Vec::new(),
+            alternatives: Vec::new(),
+        };
+        builder.push_section(query, save, kind, None, paths);
+        Ok(builder)
     }
 
     /// Start a query that keeps **every** element matching `query`.
