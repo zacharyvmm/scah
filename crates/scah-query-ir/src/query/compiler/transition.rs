@@ -508,6 +508,22 @@ impl<'query> Transition<'query> {
         Ok(paths)
     }
 
+    fn is_bare_scope(&self) -> bool {
+        let predicate = &self.predicate;
+        matches!(
+            predicate.structural.as_slice(),
+            [StructuralPredicate::Scope]
+        ) && predicate.name.is_none()
+            && predicate.id.is_none()
+            && predicate.classes.as_slice().is_empty()
+            && predicate.attributes.as_slice().is_empty()
+            && predicate.logical.as_slice().is_empty()
+    }
+
+    pub(super) fn is_scope_anchor(&self) -> bool {
+        self.guard == Combinator::Descendant && self.is_bare_scope()
+    }
+
     fn compile_selector(
         query: &'query str,
         scope: SelectorScope,
@@ -544,27 +560,13 @@ impl<'query> Transition<'query> {
         // retaining a synthetic element transition would incorrectly require
         // the scope to appear again in the stream.
         let first_structural = states[0].predicate.structural.as_slice();
-        let pure_scope_anchor = first_structural.len() == 1
-            && matches!(first_structural[0], crate::StructuralPredicate::Scope)
-            && states[0].predicate.name.is_none()
-            && states[0].predicate.id.is_none()
-            && states[0].predicate.classes.as_slice().is_empty()
-            && states[0].predicate.attributes.as_slice().is_empty()
-            && states[0].predicate.logical.as_slice().is_empty();
         let has_scope = first_structural
             .iter()
             .any(|predicate| matches!(predicate, crate::StructuralPredicate::Scope));
         // Only an implicit leading anchor (`:scope > a`) stands for the scope
         // element itself. `> :scope > a` requires a scope *child*, so it keeps
         // its transition.
-        let is_root_anchor = states[0].guard == Combinator::Descendant;
-        if is_nested && has_scope && is_root_anchor {
-            if !pure_scope_anchor {
-                return Err(SelectorParseError::new(
-                    "compound :scope anchors are not supported",
-                    0,
-                ));
-            }
+        if is_nested && states[0].is_scope_anchor() {
             if states.len() == 1 {
                 return Err(SelectorParseError::new(
                     "terminal :scope selectors are not supported",
@@ -573,7 +575,7 @@ impl<'query> Transition<'query> {
             }
             reject_sibling_of_scope(query, first_end)?;
             states.remove(0);
-        } else if (is_nested || states.len() > 1) && has_scope && !pure_scope_anchor {
+        } else if (is_nested || states.len() > 1) && has_scope && !states[0].is_bare_scope() {
             return Err(SelectorParseError::new(
                 "compound :scope anchors are not supported",
                 0,

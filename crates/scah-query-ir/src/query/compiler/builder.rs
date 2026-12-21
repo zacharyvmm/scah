@@ -308,7 +308,7 @@ impl<'query> QueryBuilder<'query> {
                 for (path, normalized) in paths.iter_mut().zip(scoped) {
                     // Compare per alternative. A second :scope after an
                     // anchor is an ordinary step, even in a factory path.
-                    if path.len() == normalized.len() + 1 {
+                    if path.len() == normalized.len() + 1 && path[0].is_scope_anchor() {
                         path.remove(0);
                     }
                 }

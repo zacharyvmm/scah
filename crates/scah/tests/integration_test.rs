@@ -621,6 +621,21 @@ fn then_preserves_child_guard() {
 }
 
 #[test]
+fn append_keeps_a_scope_step_that_was_replaced_before_attachment() {
+    let mut child = Query::all(":scope > a", Save::none()).unwrap();
+    let section = Query::all("section", Save::none()).unwrap();
+    child.states[0].set_predicate(section.states[0].predicate().clone());
+    let mut parent = Query::all("main", Save::none()).unwrap();
+    parent.append(QuerySectionId(0), child).unwrap();
+    let queries = [parent.build()];
+    let html = r#"<main><a id="direct"></a><section><a id="nested"></a></section></main>"#;
+    let store = parse(html, &queries).unwrap();
+    let main = store.get("main").unwrap().next().unwrap();
+    let ids: Vec<_> = main.get(":scope > a").unwrap().map(|el| el.id()).collect();
+    assert_eq!(ids, [Some("nested")]);
+}
+
+#[test]
 fn append_preserves_predicates_after_normalizing_each_alternative() {
     let mut child = Query::all("b, :scope > a", Save::none()).unwrap();
     let step = child.states.last_mut().unwrap();
