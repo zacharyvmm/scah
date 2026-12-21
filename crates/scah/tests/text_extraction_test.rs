@@ -19,6 +19,26 @@ fn inline_boundaries_preserve_source_spacing() {
 }
 
 #[test]
+fn long_fragments_preserve_inline_boundaries_and_decode_special_bytes() {
+    let queries = [Query::all("p", Save::only_text()).unwrap().build()];
+    for len in [29, 30, 31, 32, 33, 63, 64, 127, 1024] {
+        let prefix = "x".repeat(len);
+        for (input, expected) in [
+            (" café ", " café "),
+            ("  café\t", " café "),
+            ("\r\ncafé", " café"),
+            ("&amp; café", "& café"),
+            (" café\u{a0}", " café\u{a0}"),
+        ] {
+            let html = format!("<p>start <i>{prefix}{input}</i>end</p>");
+            let store = parse(&html, &queries).unwrap();
+            let p = store.query(0).unwrap().next().unwrap();
+            assert_eq!(p.text().unwrap(), format!("start {prefix}{expected}end"));
+        }
+    }
+}
+
+#[test]
 fn search_uses_structural_block_boundaries() {
     let html = "<div>A<search>B</search>C</div>";
     let queries = [Query::all("div", Save::only_text()).unwrap().build()];
