@@ -19,22 +19,27 @@ use entities_table::{
     NAMED_ENTITY_COUNT,
 };
 
-// Derive a small search index from the generated, sorted names. Searching
-// only names with the same initial byte avoids unrelated table comparisons.
-const SEARCH_INDEX: ([u16; 129], usize) = build_search_index();
+/// A search index derived from the generated, sorted names. Searching only
+/// names with the same initial byte avoids unrelated table comparisons.
+struct SearchIndex {
+    /// The first entry whose name starts with `initial` or a later byte, so
+    /// names starting with `initial` are the entries
+    /// `first_by_initial[initial]..first_by_initial[initial + 1]`.
+    first_by_initial: [u16; 129],
+    /// No legacy name, written without its `;`, is longer than this.
+    longest_legacy_name: usize,
+}
 
-const fn build_search_index() -> ([u16; 129], usize) {
-    let mut starts = [0; 129];
+const SEARCH_INDEX: SearchIndex = build_search_index();
+
+const fn build_search_index() -> SearchIndex {
+    let mut first_by_initial = [0; 129];
     let mut index = 0;
     let mut initial = 0;
     let mut longest_legacy_name = 0;
-    while initial < starts.len() {
+    while initial < first_by_initial.len() {
         while index < NAMED_ENTITY_COUNT {
-            let start = if index == 0 {
-                0
-            } else {
-                ENTITY_NAME_ENDS[index - 1] as usize
-            };
+            let start = entry_start(&ENTITY_NAME_ENDS, index);
             if ENTITY_NAMES[start] as usize >= initial {
                 break;
             }
@@ -44,30 +49,35 @@ const fn build_search_index() -> ([u16; 129], usize) {
             }
             index += 1;
         }
-        starts[initial] = index as u16;
+        first_by_initial[initial] = index as u16;
         initial += 1;
     }
-    (starts, longest_legacy_name)
+    SearchIndex {
+        first_by_initial,
+        longest_legacy_name,
+    }
+}
+
+/// Where entry `index` starts in a blob whose exclusive entry ends are `ends`.
+#[inline]
+const fn entry_start(ends: &[u32], index: usize) -> usize {
+    if index == 0 {
+        0
+    } else {
+        ends[index - 1] as usize
+    }
 }
 
 #[inline]
 fn entity_name(index: usize) -> &'static [u8] {
-    let start = if index == 0 {
-        0
-    } else {
-        ENTITY_NAME_ENDS[index - 1] as usize
-    };
+    let start = entry_start(&ENTITY_NAME_ENDS, index);
     let end = ENTITY_NAME_ENDS[index] as usize;
     &ENTITY_NAMES[start..end]
 }
 
 #[inline]
 fn entity_value(index: usize) -> &'static [u8] {
-    let start = if index == 0 {
-        0
-    } else {
-        ENTITY_VALUE_ENDS[index - 1] as usize
-    };
+    let start = entry_start(&ENTITY_VALUE_ENDS, index);
     let end = ENTITY_VALUE_ENDS[index] as usize;
     &ENTITY_VALUES[start..end]
 }
@@ -134,7 +144,7 @@ fn bytes_need_decoding(bytes: &[u8]) -> bool {
 #[cold]
 #[inline(never)]
 pub fn decode_character_references(source: &str, out: &mut Vec<u8>) {
-    decode_character_references_impl::<false, false>(source, out);
+    decode_text::<false>(source, out);
 }
 
 /// Decode character references after applying HTML source-newline normalization.
@@ -145,7 +155,7 @@ pub fn decode_character_references(source: &str, out: &mut Vec<u8>) {
 #[cold]
 #[inline(never)]
 pub fn decode_character_references_normalizing_source_newlines(source: &str, out: &mut Vec<u8>) {
-    decode_character_references_impl::<true, false>(source, out);
+    decode_text::<true>(source, out);
 }
 
 /// Decode an attribute value into `out`, as a browser's tokenizer does:
@@ -206,13 +216,7 @@ pub fn decode_attribute_value(source: &str) -> Cow<'_, str> {
     Cow::Owned(unsafe { String::from_utf8_unchecked(out) })
 }
 
-fn decode_character_references_impl<
-    const NORMALIZE_SOURCE_NEWLINES: bool,
-    const ATTRIBUTE: bool,
->(
-    source: &str,
-    out: &mut Vec<u8>,
-) {
+fn decode_text<const NORMALIZE_SOURCE_NEWLINES: bool>(source: &str, out: &mut Vec<u8>) {
     let bytes = source.as_bytes();
     let mut copied_through = 0;
 
@@ -223,7 +227,7 @@ fn decode_character_references_impl<
         let ampersand = copied_through + relative_ampersand;
         append_source::<NORMALIZE_SOURCE_NEWLINES>(&bytes[copied_through..ampersand], out);
 
-        match decode_after_ampersand::<ATTRIBUTE>(&bytes[ampersand + 1..], out) {
+        match decode_after_ampersand::<false>(&bytes[ampersand + 1..], out) {
             Some(consumed) => copied_through = ampersand + 1 + consumed,
             None => {
                 out.push(b'&');
@@ -353,7 +357,7 @@ fn decode_named<const ATTRIBUTE: bool>(source: &[u8], out: &mut Vec<u8>) -> Opti
 
     // A shorter match cannot include the terminal semicolon. Only legacy
     // semicolon-less spellings can succeed, and none exceed this length.
-    let mut candidate_end = (candidate_end - 1).min(SEARCH_INDEX.1);
+    let mut candidate_end = (candidate_end - 1).min(SEARCH_INDEX.longest_legacy_name);
     while candidate_end > 0 {
         let candidate = &source[..candidate_end];
         if let Ok(index) = binary_search_entity_name(candidate) {
@@ -393,8 +397,8 @@ fn emit_named<const ATTRIBUTE: bool>(
 #[inline]
 fn binary_search_entity_name(candidate: &[u8]) -> Result<usize, usize> {
     let initial = candidate[0] as usize;
-    let mut left = SEARCH_INDEX.0[initial] as usize;
-    let mut right = SEARCH_INDEX.0[initial + 1] as usize;
+    let mut left = SEARCH_INDEX.first_by_initial[initial] as usize;
+    let mut right = SEARCH_INDEX.first_by_initial[initial + 1] as usize;
     while left < right {
         let mid = left + (right - left) / 2;
         match entity_name(mid).cmp(candidate) {

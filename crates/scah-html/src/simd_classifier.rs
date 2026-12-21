@@ -2,25 +2,15 @@
 // `TLO[byte & 0xf] & THI[byte >> 4]` has one of class `c`'s bits. Generated
 // for the classes `<`, `>`, quotes, `=` and HTML whitespace;
 // `generated_tables_classify_all_bytes_exactly` checks every byte.
-const TABLES: ([u8; 16], [u8; 16], u8, u8, u8, u8, u8) = (
-    [16, 0, 4, 0, 0, 0, 0, 4, 0, 32, 32, 0, 33, 40, 2, 0],
-    [32, 0, 20, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    1,
-    2,
-    4,
-    8,
-    48,
-);
-
-const TLO: [u8; 16] = TABLES.0;
-const THI: [u8; 16] = TABLES.1;
-const LESS_THAN_BITS: u8 = TABLES.2;
-const GREATER_THAN_BITS: u8 = TABLES.3;
-const QUOTE_BITS: u8 = TABLES.4;
+const TLO: [u8; 16] = [16, 0, 4, 0, 0, 0, 0, 4, 0, 32, 32, 0, 33, 40, 2, 0];
+const THI: [u8; 16] = [32, 0, 20, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const LESS_THAN_BITS: u8 = 1;
+const GREATER_THAN_BITS: u8 = 2;
+const QUOTE_BITS: u8 = 4;
 #[cfg(test)]
-const EQUALS_BITS: u8 = TABLES.5;
+const EQUALS_BITS: u8 = 8;
 #[cfg(test)]
-const WHITESPACE_BITS: u8 = TABLES.6;
+const WHITESPACE_BITS: u8 = 48;
 const TAG_END_BITS: u8 = GREATER_THAN_BITS | QUOTE_BITS;
 #[cfg(test)]
 const STRUCTURAL_BITS: u8 = LESS_THAN_BITS | TAG_END_BITS | EQUALS_BITS;

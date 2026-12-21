@@ -14,9 +14,28 @@ const MAX_KEY_LEN: usize = 16;
 
 /// A name's length plus two words that, given the length, determine every
 /// byte. Short names load overlapping words instead of looping over bytes.
-type Key = (usize, u64, u64);
+///
+/// `PartialEq` and `Eq` are derived so that keys work as const patterns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Key {
+    len: usize,
+    low: u64,
+    high: u64,
+}
 
-const UNKNOWN_KEY: Key = (0, 0, 0);
+impl Key {
+    /// `==`, callable in const code.
+    #[inline(always)]
+    const fn same_as(self, other: Key) -> bool {
+        self.len == other.len && self.low == other.low && self.high == other.high
+    }
+}
+
+const UNKNOWN_KEY: Key = Key {
+    len: 0,
+    low: 0,
+    high: 0,
+};
 
 #[inline(always)]
 const fn word4(bytes: &[u8], at: usize) -> u64 {
@@ -57,12 +76,16 @@ const fn raw_key(name: &[u8]) -> Key {
         9..=MAX_KEY_LEN => (word8(name, 0), word8(name, len - 8)),
         _ => return UNKNOWN_KEY,
     };
-    (len, low, high)
+    Key { len, low, high }
 }
 
 #[inline(always)]
 const fn lowercase_key(key: Key) -> Key {
-    (key.0, lowercase(key.1), lowercase(key.2))
+    Key {
+        len: key.len,
+        low: lowercase(key.low),
+        high: lowercase(key.high),
+    }
 }
 
 macro_rules! known_tags {
@@ -264,7 +287,7 @@ impl TagId {
     #[inline(always)]
     pub const fn of(name: &str) -> Self {
         let raw = raw_key(name.as_bytes());
-        if raw.0 == 0 {
+        if raw.len == 0 {
             return Self::UNKNOWN;
         }
         // Keys are stored lowercase, and most markup is lowercase: fold the
@@ -274,7 +297,7 @@ impl TagId {
             return id;
         }
         let folded = lowercase_key(raw);
-        if folded.1 == raw.1 && folded.2 == raw.2 {
+        if folded.same_as(raw) {
             Self::UNKNOWN
         } else {
             probe(folded)
@@ -318,7 +341,7 @@ const _: () = assert!(TAG_COUNT * 2 <= TABLE_SIZE);
 
 #[inline(always)]
 const fn slot(key: Key) -> usize {
-    let mixed = key.1 ^ key.2.rotate_left(29) ^ key.0 as u64;
+    let mixed = key.low ^ key.high.rotate_left(29) ^ key.len as u64;
     (mixed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - TABLE_SIZE.trailing_zeros())) as usize
 }
 
@@ -326,20 +349,35 @@ const fn slot(key: Key) -> usize {
 const fn probe(key: Key) -> TagId {
     let mut slot = slot(key);
     loop {
-        let (entry, id) = TABLE[slot];
-        if id == 0 {
+        let entry = TABLE[slot];
+        if entry.id == 0 {
             return TagId::UNKNOWN;
         }
-        if entry.0 == key.0 && entry.1 == key.1 && entry.2 == key.2 {
-            return TagId(id);
+        if entry.key.same_as(key) {
+            return TagId(entry.id);
         }
         slot = (slot + 1) & (TABLE_SIZE - 1);
     }
 }
 
-/// `(key, id)` per slot; id 0 marks an empty slot.
-static TABLE: [(Key, u8); TABLE_SIZE] = {
-    let mut table = [(UNKNOWN_KEY, 0_u8); TABLE_SIZE];
+#[derive(Clone, Copy)]
+struct Entry {
+    key: Key,
+    /// The [`TagId`] of `key`, or 0 for an empty slot.
+    id: u8,
+}
+
+// `probe` loads one entry per slot it visits: keep it to half a cache line.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Entry>() == 32);
+
+const EMPTY_ENTRY: Entry = Entry {
+    key: UNKNOWN_KEY,
+    id: 0,
+};
+
+static TABLE: [Entry; TABLE_SIZE] = {
+    let mut table = [EMPTY_ENTRY; TABLE_SIZE];
     let mut index = 1;
     while index < TAG_COUNT {
         let key = key(NAMES[index].as_bytes());
@@ -348,10 +386,13 @@ static TABLE: [(Key, u8); TABLE_SIZE] = {
             "names resolve to their own id"
         );
         let mut slot = slot(key);
-        while table[slot].1 != 0 {
+        while table[slot].id != 0 {
             slot = (slot + 1) & (TABLE_SIZE - 1);
         }
-        table[slot] = (key, index as u8);
+        table[slot] = Entry {
+            key,
+            id: index as u8,
+        };
         index += 1;
     }
     table

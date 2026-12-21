@@ -72,7 +72,7 @@ impl<'query> AttributeInterest<'query> {
     }
 
     #[inline]
-    fn all(&self) -> bool {
+    fn includes_all(&self) -> bool {
         self.mask.flags & AttributeMask::ALL != 0
     }
 
@@ -88,7 +88,11 @@ impl<'query> AttributeInterest<'query> {
 
     #[inline]
     pub fn includes_attribute(&self, key: &str) -> bool {
-        if self.all() || (self.mask.flags & HIDDEN != 0 && key.eq_ignore_ascii_case("hidden")) {
+        if self.includes_all() {
+            return true;
+        }
+        let asks_hidden = self.mask.flags & HIDDEN != 0;
+        if asks_hidden && key.eq_ignore_ascii_case("hidden") {
             return true;
         }
         let mut keys = self.mask.keys;
