@@ -14,6 +14,7 @@ exclude = [
 ]
 
 [dependencies]
+memchr = "2.7.6"
 # Structural tape for documents the adaptive policy indexes ahead.
 simdlex = "0.1"
 
