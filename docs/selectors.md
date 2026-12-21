@@ -87,8 +87,10 @@ rejects the selector.
 - Selector lists inside functional pseudo-classes nest at most
   `MAX_SELECTOR_NESTING_DEPTH` (32) levels deep.
 - `:scope` is supported only as a standalone leading anchor, as in
-  `:scope > a`. A trailing `:scope` or a compound such as `:scope.card` is
-  rejected.
+  `:scope > a`. In a nested query, an alternative consisting only of
+  `:scope` is rejected, as is a compound anchor such as `:scope.card`.
+  A later `:scope` in a nested selector (such as `:scope :scope` or
+  `:scope :scope.foo`) matches nothing.
 
 ## Errors
 
@@ -127,6 +129,9 @@ parent:
   match inside their parent. This applies to every alternative of a selector
   list, so `:scope + p, h2` is rejected too. Later sibling combinators stay
   inside the parent and work, as in `:scope > h2 + p` or `h2 ~ p`.
+- A query built with `Query::all` or `Query::first` and returned from the
+  `.then()` callback follows the same rules: it is compiled again as a nested
+  query when it is added, so `> :scope.card` is rejected there too.
 - `first()` keeps the first match within each parent match.
 - An element matched under several parent matches is listed under each of
   them.

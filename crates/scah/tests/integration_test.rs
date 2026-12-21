@@ -1,9 +1,9 @@
 #[cfg(feature = "trace")]
 use scah::debug;
 use scah::{
-    AnPlusB, Attribute, ClassSelections, ElementPredicate, LocalLogicalPredicate,
-    LocalSelectorList, LogicalPredicates, Query, QuerySpec, Save, Store, StructuralPredicate,
-    StructuralPredicates, parse, query,
+    AnPlusB, Attribute, ClassSelections, Combinator, ElementPredicate, LocalLogicalPredicate,
+    LocalSelectorList, LogicalPredicates, Query, QuerySectionId, QuerySpec, Save, Store,
+    StructuralPredicate, StructuralPredicates, parse, query,
 };
 const HTML: &str = r#"
 <!DOCTYPE html>
@@ -557,8 +557,9 @@ fn selector_list_errors_point_into_the_failing_alternative() {
 
 #[test]
 fn appended_scope_errors_count_from_the_start_of_the_selector() {
-    // A top-level query appended under `.then()` loses its `:scope` anchor,
-    // so its `:scope` errors are reported when it is appended.
+    // A top-level query appended under `.then()` is recompiled as a nested
+    // query, so its `:scope` errors are reported when it is appended, and
+    // match the errors of the same selector built by the factory.
     for (selector, message, position) in [
         (":scope", "terminal :scope selectors are not supported", 0),
         (
@@ -573,13 +574,148 @@ fn appended_scope_errors_count_from_the_start_of_the_selector() {
         ),
         ("h2, :scope ~ p", NESTED_SUBSEQUENT_SIBLING, 11),
         ("  :scope + p, h2", NESTED_NEXT_SIBLING, 9),
+        (
+            "> :scope.foo",
+            "compound :scope anchors are not supported",
+            0,
+        ),
+        (
+            "h2, > :scope.foo",
+            "compound :scope anchors are not supported",
+            4,
+        ),
+        (
+            "h2, > :scope.foo, :scope",
+            "compound :scope anchors are not supported",
+            4,
+        ),
     ] {
-        let error = Query::all("h1", Save::none())
+        let appended = Query::all("h1", Save::none())
             .unwrap()
             .then(|_| Ok([Query::all(selector, Save::none())?]))
             .unwrap_err();
-        assert_eq!(error.message(), message, "{selector:?}");
-        assert_eq!(error.position(), position, "{selector:?}");
+        let factory = Query::all("h1", Save::none())
+            .unwrap()
+            .then(|h1| Ok([h1.all(selector, Save::none())?]))
+            .unwrap_err();
+        for error in [appended, factory] {
+            assert_eq!(error.message(), message, "{selector:?}");
+            assert_eq!(error.position(), position, "{selector:?}");
+        }
+    }
+}
+
+#[test]
+fn then_preserves_child_guard() {
+    let mut child = Query::all("a", Save::none()).unwrap();
+    child.states[0].guard = Combinator::Child;
+    let query = Query::all("main", Save::none())
+        .unwrap()
+        .then(|_| Ok([child]))
+        .unwrap()
+        .build();
+    let queries = [query];
+    let store = parse("<main><a></a><div><a></a></div></main>", &queries).unwrap();
+    let main = store.get("main").unwrap().next().unwrap();
+    assert_eq!(main.get("a").unwrap().count(), 1);
+}
+
+#[test]
+fn append_keeps_a_scope_step_that_was_replaced_before_attachment() {
+    let mut child = Query::all(":scope > a", Save::none()).unwrap();
+    let section = Query::all("section", Save::none()).unwrap();
+    child.states[0].set_predicate(section.states[0].predicate().clone());
+    let mut parent = Query::all("main", Save::none()).unwrap();
+    parent.append(QuerySectionId(0), child).unwrap();
+    let queries = [parent.build()];
+    let html = r#"<main><a id="direct"></a><section><a id="nested"></a></section></main>"#;
+    let store = parse(html, &queries).unwrap();
+    let main = store.get("main").unwrap().next().unwrap();
+    let ids: Vec<_> = main.get(":scope > a").unwrap().map(|el| el.id()).collect();
+    assert_eq!(ids, [Some("nested")]);
+}
+
+#[test]
+fn append_preserves_predicates_after_normalizing_each_alternative() {
+    let mut child = Query::all("b, :scope > a", Save::none()).unwrap();
+    let step = child.states.last_mut().unwrap();
+    let mut predicate = step.predicate().clone();
+    predicate.name = Some("span");
+    step.set_predicate(predicate);
+    let mut parent = Query::all("main", Save::none()).unwrap();
+    parent.append(QuerySectionId(0), child).unwrap();
+    let queries = [parent.build()];
+    let store = parse("<main><b></b><a></a><span></span></main>", &queries).unwrap();
+    let main = store.get("main").unwrap().next().unwrap();
+    let matches: Vec<_> = main
+        .get("b, :scope > a")
+        .unwrap()
+        .map(|el| el.name())
+        .collect();
+    assert_eq!(matches, ["b", "span"]);
+}
+
+#[test]
+fn nested_queries_compile_the_same_through_every_builder() {
+    // The nested `:scope` rule runs once, so `:scope :scope > b`,
+    // `:scope :scope`, and `:scope :scope.foo` keep their second `:scope`,
+    // which a descendant of the scope never matches.
+    for selector in [
+        "a",
+        ":scope > a",
+        "a, :scope b",
+        "> :scope > a",
+        ":scope :scope > b",
+        ":scope :scope",
+        ":scope :scope.foo",
+    ] {
+        let factory = Query::all("h1", Save::none())
+            .unwrap()
+            .then(|h1| Ok([h1.all(selector, Save::none())?]))
+            .unwrap()
+            .build();
+        let appended = Query::all("h1", Save::none())
+            .unwrap()
+            .then(|_| Ok([Query::all(selector, Save::none())?]))
+            .unwrap()
+            .build();
+        let chained = Query::all("h1", Save::none())
+            .unwrap()
+            .all(selector, Save::none())
+            .unwrap()
+            .build();
+        let lazy = scah::lazy::LazyQuery::all("h1", Save::none()).all(selector, Save::none());
+        // SAFETY: `_tape` outlives every use of `lazy`.
+        let (_tape, lazy) = unsafe { lazy.try_to_query() }.unwrap();
+        assert_eq!(appended, factory, "{selector:?}");
+        assert_eq!(chained, factory, "{selector:?}");
+        assert_eq!(lazy, factory, "{selector:?}");
+    }
+
+    let html = r#"<h1 class="foo"><b class="foo">x</b></h1>"#;
+    for selector in [":scope :scope > b", ":scope :scope", ":scope :scope.foo"] {
+        let query = Query::all("h1", Save::none())
+            .unwrap()
+            .then(|h1| Ok([h1.all(selector, Save::none())?]))
+            .unwrap()
+            .build();
+        let queries = [query];
+        let store = parse(html, &queries).unwrap();
+        let h1 = store.get("h1").unwrap().next().unwrap();
+        assert_eq!(h1.get(selector).unwrap().count(), 0, "{selector:?}");
+    }
+
+    let static_query = query! {
+        all("h1", Save::none()) => {
+            all(":scope :scope > b", Save::none()),
+            all(":scope :scope", Save::none()),
+            all(":scope :scope.foo", Save::none()),
+        }
+    };
+    let store = parse(html, std::slice::from_ref(&static_query)).unwrap();
+    let h1 = store.get("h1").unwrap().next().unwrap();
+    for selector in [":scope :scope > b", ":scope :scope", ":scope :scope.foo"] {
+        assert_eq!(h1.get(selector).unwrap().count(), 0, "{selector:?}");
     }
 }
 
