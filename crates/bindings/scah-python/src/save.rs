@@ -1,4 +1,4 @@
-use pyo3::exceptions::PyDeprecationWarning;
+use crate::warn_deprecated;
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
@@ -54,11 +54,9 @@ impl PySave {
     #[staticmethod]
     /// Deprecated: use `only_text()`.
     pub fn only_text_content(py: Python<'_>) -> PyResult<Self> {
-        PyErr::warn(
+        warn_deprecated(
             py,
-            &py.get_type::<PyDeprecationWarning>(),
             c_str!("Save.only_text_content() is deprecated; use Save.only_text()"),
-            1,
         )?;
         Ok(Self {
             save: Save::only_text(),
@@ -97,11 +95,9 @@ impl PySave {
         text_content: Option<bool>,
     ) -> PyResult<Self> {
         if text_content.is_some() {
-            PyErr::warn(
+            warn_deprecated(
                 py,
-                &py.get_type::<PyDeprecationWarning>(),
                 c_str!("Save(text_content=...) is deprecated; use Save(text=...)"),
-                1,
             )?;
         }
 

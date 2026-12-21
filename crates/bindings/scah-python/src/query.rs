@@ -3,7 +3,6 @@ use crate::save::PySave;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
-use scah_core::QuerySectionId;
 use scah_core::lazy::{LazyQuery, LazyQueryBuilder};
 use scah_ffi::OwnedQuery;
 
@@ -52,12 +51,7 @@ impl PyQueryBuilder {
         let result = callback.call1((factory,))?;
         let builders: Vec<PyRef<PyQueryBuilder>> = result.extract()?;
         let children = builders.iter().map(|b| b.builder.clone());
-
-        let current_index = QuerySectionId(slf.builder.len() - 1);
-        for child in children {
-            slf.builder.append(current_index, child);
-        }
-
+        slf.builder.then_mut(|_| children);
         Ok(slf)
     }
 

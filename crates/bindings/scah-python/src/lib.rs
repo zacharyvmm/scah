@@ -1,7 +1,8 @@
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyDeprecationWarning, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3_stub_gen::{define_stub_info_gatherer, derive::gen_stub_pyfunction};
 
+use std::ffi::CStr;
 use std::sync::Arc;
 
 mod arrow;
@@ -41,6 +42,16 @@ fn parse_error(err: ParseError) -> PyErr {
         }
         err => PyValueError::new_err(err.to_string()),
     }
+}
+
+fn warn_deprecated(py: Python<'_>, message: &CStr) -> PyResult<()> {
+    let warn_at_python_caller = 1;
+    PyErr::warn(
+        py,
+        &py.get_type::<PyDeprecationWarning>(),
+        message,
+        warn_at_python_caller,
+    )
 }
 
 #[pymodule]

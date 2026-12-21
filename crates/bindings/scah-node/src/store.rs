@@ -1,7 +1,6 @@
 use napi_derive::napi;
 
-use super::elements::JsElement;
-use scah::ElementId;
+use super::elements::{JsElement, elements};
 use scah_ffi::OwnedStore;
 
 use std::sync::Arc;
@@ -21,7 +20,7 @@ impl JSStore {
         self.store
             .store()
             .results(&query)
-            .map(|ids| self.elements(ids))
+            .map(|ids| elements(&self.store, ids))
     }
 
     /// Results of the query at `index` in the list given to `parse`: an
@@ -32,16 +31,7 @@ impl JSStore {
         self.store
             .store()
             .query_results(index as usize)
-            .map(|ids| self.elements(ids))
-    }
-
-    fn elements(&self, ids: &[ElementId]) -> Vec<JsElement> {
-        ids.iter()
-            .map(|&id| JsElement {
-                store: self.store.clone(),
-                id,
-            })
-            .collect()
+            .map(|ids| elements(&self.store, ids))
     }
 
     #[napi(getter)]
