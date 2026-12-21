@@ -15,12 +15,6 @@ final class JniBackend implements Backend {
     /** The version of the native methods this class declares; see PROTOCOL_VERSION in lib.rs. */
     private static final int PROTOCOL_VERSION = 3;
 
-    // Save flags, as in lib.rs.
-    private static final int INNER_HTML = 1;
-    private static final int RAW_TEXT = 2;
-    private static final int TEXT = 4;
-    private static final int ATTRIBUTES = 8;
-
     JniBackend() {
         Path library = NativeLibrary.locate("scah_jni").toAbsolutePath();
         try {
@@ -55,21 +49,14 @@ final class JniBackend implements Backend {
         }
     }
 
-    private static int flags(Save save) {
-        return (save.innerHtml() ? INNER_HTML : 0)
-                | (save.rawText() ? RAW_TEXT : 0)
-                | (save.text() ? TEXT : 0)
-                | (save.attributes() ? ATTRIBUTES : 0);
+    @Override
+    public long builderNew(Selection selection, String selector, Save save) {
+        return builderNew0(selection == Selection.FIRST, selector, save.flags());
     }
 
     @Override
-    public long builderNew(boolean first, String selector, Save save) {
-        return builderNew0(first, selector, flags(save));
-    }
-
-    @Override
-    public void builderAppend(long builder, boolean first, String selector, Save save) {
-        builderAppend0(builder, first, selector, flags(save));
+    public void builderAppend(long builder, Selection selection, String selector, Save save) {
+        builderAppend0(builder, selection == Selection.FIRST, selector, save.flags());
     }
 
     @Override

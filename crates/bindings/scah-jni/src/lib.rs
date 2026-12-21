@@ -18,7 +18,7 @@ use jni::objects::{
 use jni::sys::{jboolean, jint, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 use scah::lazy::{LazyQuery, LazyQueryBuilder};
-use scah::{ElementId, ElementRef, ParseError, QuerySectionId, Save};
+use scah::{ElementId, ElementRef, ParseError, Save, SelectionKind};
 use scah_ffi::utf16::{LoneSurrogates, Utf16Encoder};
 use scah_ffi::{
     ElementOutOfBounds, MAX_HTML_LEN, OwnedQuery, OwnedStore, check_html_len, panic_message,
@@ -29,16 +29,22 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// a library from different builds fail to load instead of misbehaving.
 const PROTOCOL_VERSION: jint = 3;
 
-// Status codes, as in scah.h.
-const INVALID_UTF8: jint = 2;
-const INVALID_SELECTOR: jint = 3;
-const EMPTY_QUERIES: jint = 4;
-const MAXIMUM_DEPTH_EXCEEDED: jint = 5;
-const INDEX_OUT_OF_BOUNDS: jint = 6;
-const INTERNAL_PANIC: jint = 7;
-const INPUT_TOO_LARGE: jint = 8;
+/// The status codes of scah.h that this backend throws. A copy rather than
+/// `scah_c::ScahStatus`, so the library does not link the C ABI; a test checks
+/// the values match.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug)]
+enum Status {
+    InvalidUtf8 = 2,
+    InvalidSelector = 3,
+    EmptyQueries = 4,
+    MaximumDepthExceeded = 5,
+    IndexOutOfBounds = 6,
+    InternalPanic = 7,
+    InputTooLarge = 8,
+}
 
-// `Save` flags, as in JniBackend.java.
+// `Save` flags, as in Save.java.
 const SAVE_INNER_HTML: jint = 1;
 const SAVE_RAW_TEXT: jint = 2;
 const SAVE_TEXT: jint = 4;
@@ -54,7 +60,7 @@ const FIELD_TEXT: jint = 4;
 /// Why a native method failed.
 enum Failure {
     /// Thrown as `ScahException` with a status code.
-    Scah(jint, String),
+    Scah(Status, String),
     /// A JNI call failed, usually with a Java exception already pending.
     Jni(jni::errors::Error),
 }
@@ -68,11 +74,11 @@ impl From<jni::errors::Error> for Failure {
 impl From<ParseError> for Failure {
     fn from(error: ParseError) -> Self {
         let status = match error {
-            ParseError::EmptyQueries => EMPTY_QUERIES,
-            ParseError::MaximumDepthExceeded => MAXIMUM_DEPTH_EXCEEDED,
-            ParseError::InputTooLarge => INPUT_TOO_LARGE,
+            ParseError::EmptyQueries => Status::EmptyQueries,
+            ParseError::MaximumDepthExceeded => Status::MaximumDepthExceeded,
+            ParseError::InputTooLarge => Status::InputTooLarge,
             // Only `parse_without_text_capture` reports this.
-            ParseError::TextCaptureRequired => INTERNAL_PANIC,
+            ParseError::TextCaptureRequired => Status::InternalPanic,
         };
         Failure::Scah(status, error.to_string())
     }
@@ -80,7 +86,7 @@ impl From<ParseError> for Failure {
 
 impl From<ElementOutOfBounds> for Failure {
     fn from(error: ElementOutOfBounds) -> Self {
-        Failure::Scah(INDEX_OUT_OF_BOUNDS, error.to_string())
+        Failure::Scah(Status::IndexOutOfBounds, error.to_string())
     }
 }
 
@@ -97,7 +103,7 @@ fn call<'local, T: Default>(
             Ok(Ok(value)) => return Ok(value),
             Ok(Err(Failure::Jni(error))) => return Err(error),
             Ok(Err(Failure::Scah(status, message))) => (status, message),
-            Err(payload) => (INTERNAL_PANIC, panic_message(payload)),
+            Err(payload) => (Status::InternalPanic, panic_message(payload)),
         };
         // A pending exception, such as an OutOfMemoryError, takes precedence.
         if !env.exception_check() {
@@ -109,12 +115,12 @@ fn call<'local, T: Default>(
 }
 
 /// Throw `ScahException(status, message)`.
-fn throw(env: &mut Env<'_>, status: jint, message: &str) -> jni::errors::Result<()> {
+fn throw(env: &mut Env<'_>, status: Status, message: &str) -> jni::errors::Result<()> {
     let message = env.new_string(message)?;
     let exception = env.new_object(
         jni_str!("io/github/zacharyvmm/scah/ScahException"),
         jni_sig!("(ILjava/lang/String;)V"),
-        &[JValue::Int(status), JValue::Object(&message)],
+        &[JValue::Int(status as jint), JValue::Object(&message)],
     )?;
     let exception = env.cast_local::<JThrowable>(exception)?;
     env.throw(exception)
@@ -122,6 +128,14 @@ fn throw(env: &mut Env<'_>, status: jint, message: &str) -> jni::errors::Result<
 
 fn string(env: &Env<'_>, value: &JString<'_>) -> Result<String> {
     Ok(value.try_to_string(env)?)
+}
+
+fn selection(first: jboolean) -> SelectionKind {
+    if first {
+        SelectionKind::First
+    } else {
+        SelectionKind::All
+    }
 }
 
 fn save(flags: jint) -> Save {
@@ -156,6 +170,21 @@ unsafe fn borrow_mut<'a, T>(handle: jlong) -> &'a mut T {
     unsafe { &mut *(handle as *mut T) }
 }
 
+/// Borrow every handle in `handles`, as [`borrow`] does.
+///
+/// # Safety
+///
+/// Same as [`borrow`], for each handle.
+unsafe fn borrow_all<'a, T>(env: &Env<'_>, handles: &JLongArray<'_>) -> Result<Vec<&'a T>> {
+    let mut raw = vec![0; handles.len(env)?];
+    handles.get_region(env, 0, &mut raw)?;
+    // SAFETY: guaranteed by the caller.
+    Ok(raw
+        .iter()
+        .map(|&handle| unsafe { borrow(handle) })
+        .collect())
+}
+
 /// # Safety
 ///
 /// `handle` must be 0, or come from [`into_handle`] with the same `T` and not
@@ -177,7 +206,7 @@ unsafe fn element<'a>(store: jlong, element: jlong) -> Result<ElementRef<'a, 'a,
     let store = unsafe { borrow::<OwnedStore>(store) };
     let id = usize::try_from(element).map_err(|_| {
         Failure::Scah(
-            INDEX_OUT_OF_BOUNDS,
+            Status::IndexOutOfBounds,
             format!(
                 "element id {element} is out of bounds for a store of {} elements",
                 store.store().len()
@@ -223,11 +252,11 @@ pub extern "system" fn Java_io_github_zacharyvmm_scah_JniBackend_builderNew0<'lo
     flags: jint,
 ) -> jlong {
     call(&mut env, |env| {
+        let kind = selection(first);
         let selector = string(env, &selector)?;
-        let builder = if first {
-            LazyQuery::first(selector, save(flags))
-        } else {
-            LazyQuery::all(selector, save(flags))
+        let builder = match kind {
+            SelectionKind::All => LazyQuery::all(selector, save(flags)),
+            SelectionKind::First => LazyQuery::first(selector, save(flags)),
         };
         Ok(into_handle(builder))
     })
@@ -243,13 +272,13 @@ pub extern "system" fn Java_io_github_zacharyvmm_scah_JniBackend_builderAppend0<
     flags: jint,
 ) {
     call(&mut env, |env| {
+        let kind = selection(first);
         let selector = string(env, &selector)?;
         // SAFETY: the Java side passes a live builder used by no other call.
         let builder = unsafe { borrow_mut::<LazyQueryBuilder<String>>(builder) };
-        if first {
-            builder.first_mut(selector, save(flags));
-        } else {
-            builder.all_mut(selector, save(flags));
+        match kind {
+            SelectionKind::All => builder.all_mut(selector, save(flags)),
+            SelectionKind::First => builder.first_mut(selector, save(flags)),
         }
         Ok(())
     })
@@ -263,16 +292,15 @@ pub extern "system" fn Java_io_github_zacharyvmm_scah_JniBackend_builderThen0<'l
     children: JLongArray<'local>,
 ) {
     call(&mut env, |env| {
-        let mut handles = vec![0; children.len(env)?];
-        children.get_region(env, 0, &mut handles)?;
-        // SAFETY: the Java side passes a live builder used by no other call.
+        // SAFETY: the Java side passes live builders.
+        let children = unsafe { borrow_all::<LazyQueryBuilder<String>>(env, &children) }?;
+        // Copy the children before borrowing `builder` mutably, since a
+        // builder may be one of its own children.
+        let children: Vec<_> = children.into_iter().cloned().collect();
+        // SAFETY: the Java side passes a live builder used by no other call,
+        // and no child borrow outlives the copies.
         let builder = unsafe { borrow_mut::<LazyQueryBuilder<String>>(builder) };
-        let last = QuerySectionId(builder.len() - 1);
-        for child in handles {
-            // SAFETY: the Java side passes live builders.
-            let child = unsafe { borrow::<LazyQueryBuilder<String>>(child) };
-            builder.append(last, child.clone());
-        }
+        builder.then_mut(|_| children);
         Ok(())
     })
 }
@@ -300,7 +328,7 @@ pub extern "system" fn Java_io_github_zacharyvmm_scah_JniBackend_build0<'local>(
         // SAFETY: the Java side passes a live builder.
         let builder = unsafe { borrow::<LazyQueryBuilder<String>>(builder) };
         let query = OwnedQuery::build(builder.clone())
-            .map_err(|error| Failure::Scah(INVALID_SELECTOR, error.to_string()))?;
+            .map_err(|error| Failure::Scah(Status::InvalidSelector, error.to_string()))?;
         Ok(into_handle(query))
     })
 }
@@ -326,16 +354,14 @@ pub extern "system" fn Java_io_github_zacharyvmm_scah_JniBackend_parse0<'local>(
     queries: JLongArray<'local>,
 ) -> jlong {
     call(&mut env, |env| {
-        let mut handles = vec![0; queries.len(env)?];
-        queries.get_region(env, 0, &mut handles)?;
-        let html = String::from_utf8(env.convert_byte_array(&html)?).map_err(|error| {
-            Failure::Scah(INVALID_UTF8, format!("`html` is not valid UTF-8: {error}"))
-        })?;
         // SAFETY: the Java side keeps every query alive for the call.
-        let queries: Vec<&OwnedQuery> = handles
-            .iter()
-            .map(|&query| unsafe { borrow(query) })
-            .collect();
+        let queries = unsafe { borrow_all::<OwnedQuery>(env, &queries) }?;
+        let html = String::from_utf8(env.convert_byte_array(&html)?).map_err(|error| {
+            Failure::Scah(
+                Status::InvalidUtf8,
+                format!("`html` is not valid UTF-8: {error}"),
+            )
+        })?;
         Ok(into_handle(OwnedStore::parse(html, &queries)?))
     })
 }
@@ -462,16 +488,11 @@ pub extern "system" fn Java_io_github_zacharyvmm_scah_JniBackend_parseHtml0<'loc
     // SAFETY: the Java side hands over HTML it never uses again.
     let html = unsafe { Box::from_raw(html as *mut Utf16Encoder) };
     call(&mut env, |env| {
-        let mut handles = vec![0; queries.len(env)?];
-        queries.get_region(env, 0, &mut handles)?;
+        // SAFETY: the Java side keeps every query alive for the call.
+        let queries = unsafe { borrow_all::<OwnedQuery>(env, &queries) }?;
         let html = html
             .finish()
             .expect("replacing lone surrogates cannot fail");
-        // SAFETY: the Java side keeps every query alive for the call.
-        let queries: Vec<&OwnedQuery> = handles
-            .iter()
-            .map(|&query| unsafe { borrow(query) })
-            .collect();
         Ok(into_handle(OwnedStore::parse(html, &queries)?))
     })
 }
@@ -630,4 +651,35 @@ pub extern "system" fn Java_io_github_zacharyvmm_scah_JniBackend_attributes0<'lo
         }
         Ok(pairs)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Status;
+    use scah_c::ScahStatus;
+
+    #[test]
+    fn statuses_match_scah_h() {
+        let statuses = [
+            Status::InvalidUtf8,
+            Status::InvalidSelector,
+            Status::EmptyQueries,
+            Status::MaximumDepthExceeded,
+            Status::IndexOutOfBounds,
+            Status::InternalPanic,
+            Status::InputTooLarge,
+        ];
+        for jni in statuses {
+            let c = match jni {
+                Status::InvalidUtf8 => ScahStatus::InvalidUtf8,
+                Status::InvalidSelector => ScahStatus::InvalidSelector,
+                Status::EmptyQueries => ScahStatus::EmptyQueries,
+                Status::MaximumDepthExceeded => ScahStatus::MaximumDepthExceeded,
+                Status::IndexOutOfBounds => ScahStatus::IndexOutOfBounds,
+                Status::InternalPanic => ScahStatus::InternalPanic,
+                Status::InputTooLarge => ScahStatus::InputTooLarge,
+            };
+            assert_eq!(jni as i32, c as i32, "{jni:?}");
+        }
+    }
 }

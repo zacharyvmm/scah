@@ -7,6 +7,7 @@ package io.github.zacharyvmm.scah;
  * methods, such as {@code Save.nameOnly().withText(true)}. Instances are immutable.
  */
 public final class Save {
+    // JniBackend passes these bits to lib.rs as they are.
     private static final int INNER_HTML = 1;
     private static final int RAW_TEXT = 2;
     private static final int TEXT = 4;
@@ -86,6 +87,11 @@ public final class Save {
     /** A copy that keeps the attributes when {@code keep} is true. */
     public Save withAttributes(boolean keep) {
         return with(ATTRIBUTES, keep);
+    }
+
+    /** The kept fields as a bitmask, the form JniBackend passes to native code. */
+    int flags() {
+        return flags;
     }
 
     private Save with(int flag, boolean keep) {

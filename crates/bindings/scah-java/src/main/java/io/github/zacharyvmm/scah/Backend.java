@@ -8,7 +8,7 @@ package io.github.zacharyvmm.scah;
  * {@link NativeResource}). Failures throw {@link ScahException}.
  */
 interface Backend {
-    /** The fields read by {@link #field}. */
+    /** The fields read by {@link #field}. Ordinals are JNI wire values (see lib.rs): append only. */
     enum Field {
         ID,
         CLASS,
@@ -18,10 +18,10 @@ interface Backend {
     }
 
     /** Start a native builder with one section. The caller frees it. */
-    long builderNew(boolean first, String selector, Save save);
+    long builderNew(Selection selection, String selector, Save save);
 
     /** Append a section to a native builder. */
-    void builderAppend(long builder, boolean first, String selector, Save save);
+    void builderAppend(long builder, Selection selection, String selector, Save save);
 
     /** Nest copies of {@code children} under a native builder's last section. */
     void builderThen(long builder, long[] children);
