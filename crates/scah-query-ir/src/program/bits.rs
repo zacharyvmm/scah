@@ -72,6 +72,13 @@ pub fn or_shifted_and(target: &mut [u64], source: &[u64], mask: &[u64]) {
     }
 }
 
+/// Word `word` of `bits >> 1`, carrying in the low bit of the next word.
+#[inline]
+pub fn shifted_down_word(bits: &[u64], word: usize) -> u64 {
+    let carry = bits.get(word + 1).copied().unwrap_or(0);
+    (bits[word] >> 1) | (carry << 63)
+}
+
 /// Iterate the indices of set bits in ascending order.
 #[inline]
 pub fn iter_ones(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
@@ -104,6 +111,13 @@ mod tests {
         let mut target = [0_u64; 1];
         or_shifted_and(&mut target, &[0b101], &[0b0010]);
         assert_eq!(target, [0b0010]);
+    }
+
+    #[test]
+    fn shift_down_carries_from_the_next_word() {
+        let bits = [0b10, 1];
+        assert_eq!(shifted_down_word(&bits, 0), (1 << 63) | 1);
+        assert_eq!(shifted_down_word(&bits, 1), 0);
     }
 
     #[test]
