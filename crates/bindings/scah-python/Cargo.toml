@@ -19,7 +19,7 @@ scah-ffi = { path = "../../scah-ffi" }
 pyo3 = { version = "0.27.2", features = ["abi3-py310"] }
 pyo3-stub-gen = "0.23.0"
 # The polars expression plugin, `scah.polars`. Not pyo3-polars: its `derive`
-# feature pulls in polars-plan, polars-io and polars-parquet; see src/polars.rs.
+# feature pulls in polars-plan, polars-io and polars-parquet; see src/polars/abi.rs.
 polars-arrow = { version = "0.55", default-features = false }
 polars-core = { version = "0.55", default-features = false, features = ["dtype-struct"] }
 polars-ffi = { version = "0.55", default-features = false }
