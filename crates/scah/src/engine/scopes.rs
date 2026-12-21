@@ -51,6 +51,15 @@ struct LaneLogEntry {
     bits: u64,
 }
 
+/// Where a lane is read: `step` of an element at `depth`, opened when the
+/// lane log was `log_mark` long.
+#[derive(Debug, Clone, Copy)]
+struct LanePosition {
+    step: usize,
+    depth: usize,
+    log_mark: usize,
+}
+
 /// Lanes: per scoped step, a bitset over scope slots.
 #[derive(Debug)]
 struct Lanes {
@@ -259,15 +268,19 @@ impl Scopes {
         for index in 0..self.lane_steps.len() {
             let step = self.lane_steps[index];
             let lane = program.plan(step).lane as usize;
-            self.resolve_lane(program, step, depth, self.lanes.log.len(), lane, frames);
+            let position = LanePosition {
+                step,
+                depth,
+                log_mark: self.lanes.log.len(),
+            };
+            self.resolve_lane(program, position, lane, frames);
             if !bits::any(&self.lanes.current[self.lanes.range(lane)]) {
                 candidates[step / 64] &= !(1 << (step % 64));
             }
         }
     }
 
-    /// Write into `target` of the current lanes the lane of `step` for an
-    /// element at `depth` opened when the lane log was `mark` long.
+    /// Write into `target` of the current lanes the lane at `position`.
     ///
     /// `>` reads the parent's lane and `+`/`~` an earlier sibling's, which
     /// was computed at the same position, so both walk back to the step that
@@ -276,12 +289,15 @@ impl Scopes {
     fn resolve_lane(
         &mut self,
         program: &Program<'_>,
-        mut step: usize,
-        mut depth: usize,
-        mut mark: usize,
+        position: LanePosition,
         target: usize,
         frames: &[FrameMeta],
     ) {
+        let LanePosition {
+            mut step,
+            mut depth,
+            mut log_mark,
+        } = position;
         let range = self.lanes.range(target);
         loop {
             let plan = program.plan(step);
@@ -296,7 +312,7 @@ impl Scopes {
                         self.lanes.current[range].fill(0);
                         return;
                     }
-                    mark = frames[index].log_mark as usize;
+                    log_mark = frames[index].log_mark as usize;
                     depth -= 1;
                     step -= 1;
                 }
@@ -321,7 +337,7 @@ impl Scopes {
                 }
                 LaneSource::Descendant => {
                     let previous = program.plan(step - 1).lane as usize;
-                    self.lanes.inherited_at(previous, mark, target);
+                    self.lanes.inherited_at(previous, log_mark, target);
                     return;
                 }
                 LaneSource::Never => {
