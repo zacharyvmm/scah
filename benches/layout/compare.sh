@@ -62,11 +62,16 @@ build() {
   if [[ "$seed" != 0 ]]; then
     link+=(-C "link-arg=-Wl,--shuffle-sections=*=$seed")
   fi
-  RUSTFLAGS="$flags" CARGO_TARGET_DIR="$root/$side-target" cargo rustc -q \
-    --manifest-path "$tree/Cargo.toml" -p scah-benches --profile bench \
-    --bench speed_bench_ordinary_gate -- "${link[@]}"
-  cp "$(ls -t "$root/$side-target"/release/deps/speed_bench_ordinary_gate-* | grep -v '\.d$' | head -n 1)" \
-    "$root/$side-$seed"
+  local executable
+  executable="$(
+    RUSTFLAGS="$flags" CARGO_TARGET_DIR="$root/$side-target" cargo rustc -q \
+      --manifest-path "$tree/Cargo.toml" -p scah-benches --profile bench \
+      --bench speed_bench_ordinary_gate \
+      --message-format=json-render-diagnostics -- "${link[@]}" \
+    | python3 "$repo_root/benches/cargo_executable.py" speed_bench_ordinary_gate
+  )"
+  test -n "$executable"
+  cp "$executable" "$root/$side-$seed"
 }
 
 for ((seed = 0; seed < seeds; seed++)); do

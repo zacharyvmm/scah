@@ -34,14 +34,16 @@ build_benchmark() {
   local source_root="$1"
   local destination="$2"
   local build_target="$3"
-  CARGO_TARGET_DIR="$build_target" cargo bench \
-    --manifest-path "$source_root/Cargo.toml" \
-    -p scah-benches \
-    --bench speed_bench_ordinary_gate \
-    --no-run
   local executable
-  executable="$(find "$build_target/release/deps" -maxdepth 1 -type f \
-    -name 'speed_bench_ordinary_gate-*' -perm -111 | head -n 1)"
+  executable="$(
+    CARGO_TARGET_DIR="$build_target" cargo bench \
+      --manifest-path "$source_root/Cargo.toml" \
+      -p scah-benches \
+      --bench speed_bench_ordinary_gate \
+      --no-run \
+      --message-format=json-render-diagnostics \
+    | python3 "$repo_root/benches/cargo_executable.py" speed_bench_ordinary_gate
+  )"
   test -n "$executable"
   cp "$executable" "$destination"
 }
