@@ -147,11 +147,22 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         }
         self.bind_source(reader);
         let flow = if self.capture.captures_any() {
-            self.next_mode::<true>(reader)
+            self.step::<true>(reader)
         } else {
-            self.next_mode::<false>(reader)
+            self.step::<false>(reader)
         };
         flow.is_continue()
+    }
+
+    // Stepping reports completion on the last tag, including trailing
+    // whitespace. A full parse can let the next tag search detect EOF.
+    fn step<const CAPTURE: bool>(&mut self, reader: &mut Reader<'html>) -> ControlFlow<()> {
+        self.next_mode::<CAPTURE>(reader)?;
+        if reader.eof() {
+            self.close_all_at_eof::<CAPTURE>(reader);
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
     }
 
     /// Read the rest of the document, with text capture if any query saves
@@ -250,7 +261,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
                 self.end_tag::<CAPTURE>(name, close.start, reader)
             }
         };
-        self.continue_after_tag::<CAPTURE>(tag_flow, reader)
+        self.trace_early_exit(tag_flow, reader)
     }
 
     /// The next open or close tag. Comments and declarations are skipped,
@@ -485,32 +496,24 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         reader.skip();
 
         let tag_flow = self.end_tag::<CAPTURE>(&close_tag[2..], close_position, reader);
-        self.continue_after_tag::<CAPTURE>(tag_flow, reader)
+        self.trace_early_exit(tag_flow, reader)
     }
 
-    /// Break once parsing is finished or the input ends. At the end of the
-    /// input (trailing whitespace included) elements still open are closed, so
-    /// their saved content is finalized.
     #[inline(always)]
-    fn continue_after_tag<const CAPTURE: bool>(
+    fn trace_early_exit(
         &mut self,
-        tag_flow: ControlFlow<()>,
-        reader: &mut Reader<'html>,
+        flow: ControlFlow<()>,
+        _reader: &Reader<'html>,
     ) -> ControlFlow<()> {
-        if tag_flow.is_break() {
+        if flow.is_break() {
             scah_trace!(
                 self.out.trace,
                 TraceEvent::EarlyExit {
-                    reader_position: reader.get_position(),
+                    reader_position: _reader.get_position(),
                 }
             );
-            return ControlFlow::Break(());
         }
-        if reader.eof() {
-            self.close_all_at_eof::<CAPTURE>(reader);
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(())
+        flow
     }
 
     pub fn matches(self) -> Store<'html, 'query> {
@@ -762,6 +765,31 @@ mod tests {
             </p>
         </html>
         "#;
+
+    #[test]
+    fn stepping_finishes_on_the_last_tag_and_preserves_trailing_text() {
+        let queries = [Query::all("main", Save::all()).unwrap().build()];
+        for (html, tags, tail) in [
+            ("<main><br> \n", 2, " \n"),
+            ("<main><i></i>\t", 3, "\t"),
+            ("<main><script></script>  ", 3, "  "),
+        ] {
+            let mut parser = XHtmlParser::new(&queries);
+            let mut reader = Reader::new(html);
+            for tag in 1..=tags {
+                assert_eq!(parser.next(&mut reader), tag < tags);
+            }
+            assert_eq!(reader.get_position(), html.len());
+            let stepped = parser.matches();
+            let full = parse(html, &queries).unwrap();
+            let expected = html.strip_prefix("<main>").unwrap();
+            for store in [&stepped, &full] {
+                let main = store.query(0).unwrap().next().unwrap();
+                assert_eq!(main.inner_html(), Some(expected));
+                assert_eq!(main.raw_text(), Some(tail));
+            }
+        }
+    }
 
     #[test]
     fn stepped_sibling_parses_match_parse_results_for_all_and_first() {
