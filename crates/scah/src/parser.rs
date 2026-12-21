@@ -517,8 +517,7 @@ impl<'html, 'query: 'html> XHtmlParser<'html, 'query> {
         self.finish()
     }
 
-    #[doc(hidden)]
-    pub fn trace_parse_started(
+    pub(crate) fn trace_parse_started(
         &mut self,
         #[cfg_attr(not(any(feature = "trace", test)), allow(unused_variables))] html_len: usize,
         #[cfg_attr(not(any(feature = "trace", test)), allow(unused_variables))] query_count: usize,

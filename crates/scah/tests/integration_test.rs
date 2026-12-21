@@ -57,7 +57,10 @@ fn trace_records_open_and_save_events() {
 
     let (_, trace) = debug::parse_traced(html, &queries).unwrap();
 
-    assert!(!trace.is_empty());
+    assert!(matches!(
+        trace.events()[0],
+        debug::TraceEvent::ParseStarted { query_count: 1, .. }
+    ));
     assert!(
         trace
             .events()
@@ -122,6 +125,57 @@ fn trace_finalizes_an_elements_rows_in_save_order() {
         .collect();
     assert_eq!(finalized.len(), 2);
     assert_eq!(finalized, saved);
+}
+
+#[test]
+#[cfg(feature = "trace")]
+fn trace_records_the_parent_of_each_saved_element() {
+    let html = "<ul><li>a</li></ul><ul><li>b</li></ul>";
+    let queries = [Query::all("ul", Save::none())
+        .unwrap()
+        .then(|list| Ok([list.all("li", Save::none())?]))
+        .unwrap()
+        .build()];
+
+    let (store, trace) = debug::parse_traced(html, &queries).unwrap();
+
+    let saved: Vec<_> = trace
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            debug::TraceEvent::ElementSaved {
+                element,
+                element_id,
+                parent_id,
+                ..
+            } => Some((*element, element_id.index(), parent_id.map(|id| id.index()))),
+            _ => None,
+        })
+        .collect();
+    let lists: Vec<_> = store.query(0).unwrap().map(|ul| ul.index()).collect();
+    let items: Vec<_> = lists
+        .iter()
+        .map(|&ul| store.nested_results(ul, 0).unwrap()[0].index())
+        .collect();
+    assert_eq!(
+        saved,
+        [
+            ("ul", lists[0].index(), None),
+            ("li", items[0], Some(lists[0].index())),
+            ("ul", lists[1].index(), None),
+            ("li", items[1], Some(lists[1].index())),
+        ]
+    );
+
+    let jsonl = trace.to_jsonl();
+    let saved_lines: Vec<_> = jsonl
+        .lines()
+        .filter(|line| line.contains(r#""event":"ElementSaved""#))
+        .collect();
+    assert!(saved_lines[0].contains(r#""parent_id":null"#));
+    let nested_parent = format!(r#""parent_id":{}"#, lists[0].index());
+    assert!(saved_lines[1].contains(&nested_parent));
+    assert!(!jsonl.contains(&u32::MAX.to_string()));
 }
 
 #[test]
