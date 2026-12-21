@@ -28,7 +28,7 @@ pub use c_data::{ARROW_FLAG_NULLABLE, ArrowArray, ArrowArrayStream, ArrowSchema}
 use crate::OwnedStore;
 use column::{Column, ColumnData};
 use scah::{ElementId, Field, Store};
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::sync::Arc;
 
@@ -85,12 +85,15 @@ pub struct ArrowTable {
     columns: Vec<Column>,
 }
 
+const INDEX_COLUMN: &CStr = c"index";
+const PARENT_COLUMN: &CStr = c"parent";
+
 /// The fixed string columns, in order, and the fields they read.
-const STRING_COLUMNS: [(&str, Field<'static>); 4] = [
-    ("tag", Field::Name),
-    ("inner_html", Field::InnerHtml),
-    ("raw_text", Field::RawText),
-    ("text", Field::Text),
+const STRING_COLUMNS: [(&CStr, Field<'static>); 4] = [
+    (c"tag", Field::Name),
+    (c"inner_html", Field::InnerHtml),
+    (c"raw_text", Field::RawText),
+    (c"text", Field::Text),
 ];
 
 impl ArrowTable {
@@ -109,27 +112,28 @@ impl ArrowTable {
         parent: Option<&str>,
         attributes: &[&str],
     ) -> Result<Self, ArrowError> {
-        let names = column_names(parent.is_some(), attributes)?;
+        let attribute_columns = attribute_columns(parent.is_some(), attributes)?;
         let doc = store.store();
         let rows = select_rows(doc, selector, parent)?;
 
-        let mut data = vec![ColumnData::ids(&rows.ids)];
-        data.extend(rows.parents.map(ColumnData::UInt32));
-        let fields = STRING_COLUMNS
-            .iter()
-            .map(|&(_, field)| field)
-            .chain(attributes.iter().map(|&name| Field::attribute(name)));
-        for field in fields {
+        let mut columns = vec![Column {
+            name: INDEX_COLUMN.to_owned(),
+            data: ColumnData::ids(&rows.ids),
+        }];
+        if let Some(parents) = rows.parents {
+            columns.push(Column {
+                name: PARENT_COLUMN.to_owned(),
+                data: ColumnData::UInt32(parents),
+            });
+        }
+        let fixed_string_columns = STRING_COLUMNS.map(|(name, field)| (name.to_owned(), field));
+        for (name, field) in fixed_string_columns.into_iter().chain(attribute_columns) {
             // Only a tag is always there.
             let nullable = field != Field::Name;
-            data.push(ColumnData::strings(doc, &rows.ids, field, nullable)?);
+            let data = ColumnData::strings(doc, &rows.ids, field, nullable)?;
+            columns.push(Column { name, data });
         }
 
-        let columns = names
-            .into_iter()
-            .zip(data)
-            .map(|(name, data)| Column { name, data })
-            .collect();
         Ok(Self {
             num_rows: rows.ids.len(),
             columns,
@@ -222,21 +226,32 @@ fn select_rows(
     })
 }
 
-/// The table's column names, or an error when an attribute reuses one.
-fn column_names(has_parent: bool, attributes: &[&str]) -> Result<Vec<CString>, ArrowError> {
-    let mut names: Vec<&str> = vec!["index"];
+/// The name and field of each attribute column, or an error when an
+/// attribute reuses a column name or contains a NUL byte.
+fn attribute_columns<'a>(
+    has_parent: bool,
+    attributes: &[&'a str],
+) -> Result<Vec<(CString, Field<'a>)>, ArrowError> {
+    let mut fixed_names = vec![INDEX_COLUMN];
     if has_parent {
-        names.push("parent");
+        fixed_names.push(PARENT_COLUMN);
     }
-    names.extend(STRING_COLUMNS.iter().map(|&(name, _)| name));
-    for &attribute in attributes {
-        if names.contains(&attribute) {
+    fixed_names.extend(STRING_COLUMNS.iter().map(|&(name, _)| name));
+    for (position, &attribute) in attributes.iter().enumerate() {
+        let is_fixed = fixed_names
+            .iter()
+            .any(|name| name.to_bytes() == attribute.as_bytes());
+        let repeats_earlier = attributes[..position].contains(&attribute);
+        if is_fixed || repeats_earlier {
             return Err(ArrowError::DuplicateColumn(attribute.to_owned()));
         }
-        names.push(attribute);
     }
-    names
-        .into_iter()
-        .map(|name| CString::new(name).map_err(|_| ArrowError::InvalidColumnName(name.to_owned())))
-        .collect()
+
+    let mut columns = Vec::with_capacity(attributes.len());
+    for &attribute in attributes {
+        let name = CString::new(attribute)
+            .map_err(|_| ArrowError::InvalidColumnName(attribute.to_owned()))?;
+        columns.push((name, Field::attribute(attribute)));
+    }
+    Ok(columns)
 }
