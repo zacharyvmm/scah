@@ -30,9 +30,11 @@ export declare class Element {
   getAttribute(key: string): string | null
   /**
    * The attributes other than `id` and `class`, with character references
-   * decoded.
+   * decoded. A valueless attribute such as `disabled` maps to `null`.
+   * Missing attributes have no own property. Use `getAttribute` for
+   * dynamic names that might also be inherited from Object.prototype.
    */
-  get attributes(): object
+  get attributes(): Partial<Record<string, string | null>>
   /** The markup inside the element. */
   get innerHtml(): string | null
   /** The source text of the element's descendants, with markup removed. */
@@ -124,7 +126,11 @@ export interface JsonElement {
   name: string
   id?: string
   class?: string
-  attributes: object
+  /**
+   * Own properties contain attributes. For dynamic keys, check ownership
+   * before indexing because this is an ordinary JavaScript object.
+   */
+  attributes: Partial<Record<string, string | null>>
   innerHtml?: string
   rawText?: string
   text?: string

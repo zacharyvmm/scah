@@ -13,6 +13,9 @@ pub struct JsonElement<'a> {
     pub name: String,
     pub id: Option<String>,
     pub class: Option<String>,
+    /// Own properties contain attributes. For dynamic keys, check ownership
+    /// before indexing because this is an ordinary JavaScript object.
+    #[napi(ts_type = "Partial<Record<string, string | null>>")]
     pub attributes: Object<'a>,
     pub inner_html: Option<String>,
     pub raw_text: Option<String>,
@@ -73,9 +76,11 @@ impl JsElement {
         self.element().and_then(|e| e.attribute(&key))
     }
 
-    #[napi(getter)]
+    #[napi(getter, ts_return_type = "Partial<Record<string, string | null>>")]
     /// The attributes other than `id` and `class`, with character references
-    /// decoded.
+    /// decoded. A valueless attribute such as `disabled` maps to `null`.
+    /// Missing attributes have no own property. Use `getAttribute` for
+    /// dynamic names that might also be inherited from Object.prototype.
     pub fn attributes<'a>(&'a self, env: Env) -> Result<Object<'a>> {
         let mut object = Object::new(&env)?;
         let attributes = self.element().and_then(|e| e.attributes());

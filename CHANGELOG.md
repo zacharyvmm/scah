@@ -188,6 +188,14 @@ breaking change). Rust code that reads results needs the changes in
   End tags that match nothing open, or only elements behind a scope barrier,
   no longer cost time quadratic in the depth: 16,384 nested `div`s followed by
   as many stray `</span>`s parse about 160× faster. ([#149], [#151])
+- Type stubs are more precise; runtime behavior is unchanged. In Python,
+  `QueryBuilder.then` takes a
+  `Callable[[QueryFactory], Sequence[QueryBuilder]]` and `Element.attributes`
+  is a `dict[str, str | None]`. In TypeScript, `Element.attributes` and
+  `JsonElement.attributes` are `Partial<Record<string, string | null>>` instead of
+  `object`. A valueless attribute such as `disabled` reads as `None`/`null`.
+  Missing attributes have no own property in JavaScript.
+  ([#190])
 
 ### Deprecated
 
@@ -448,3 +456,4 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#187]: https://github.com/zacharyvmm/scah/pull/187
 [#188]: https://github.com/zacharyvmm/scah/pull/188
 [#189]: https://github.com/zacharyvmm/scah/pull/189
+[#190]: https://github.com/zacharyvmm/scah/pull/190

@@ -49,8 +49,12 @@ impl PyElement {
     }
 
     #[getter]
+    #[gen_stub(override_return_type(
+        type_repr = "builtins.dict[builtins.str, typing.Optional[builtins.str]]",
+        imports = ("builtins", "typing")
+    ))]
     /// The attributes other than `id` and `class`, with character references
-    /// decoded.
+    /// decoded. A valueless attribute such as `disabled` maps to `None`.
     pub fn attributes<'a>(&self, py: Python<'a>) -> PyResult<Bound<'a, PyDict>> {
         let object = PyDict::new(py);
         let attributes = self.element().and_then(|e| e.attributes());

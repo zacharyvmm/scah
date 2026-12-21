@@ -45,6 +45,10 @@ impl PyQueryBuilder {
     /// `factory.first()`.
     fn then<'a>(
         mut slf: PyRefMut<'a, Self>,
+        #[gen_stub(override_type(
+            type_repr = "collections.abc.Callable[[QueryFactory], collections.abc.Sequence[QueryBuilder]]",
+            imports = ("collections.abc")
+        ))]
         callback: Bound<'a, PyAny>,
     ) -> PyResult<PyRefMut<'a, Self>> {
         let factory = PyQueryFactory {};
