@@ -740,7 +740,10 @@ mod tests {
 
     #[test]
     fn name_keys_are_compact() {
-        assert_eq!(std::mem::size_of::<NameKey>(), 16);
+        assert_eq!(
+            std::mem::size_of::<NameKey>(),
+            std::mem::size_of::<(u64, u32)>()
+        );
     }
 
     #[test]
