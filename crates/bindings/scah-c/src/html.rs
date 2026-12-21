@@ -2,9 +2,10 @@
 //! UTF-16 string at once.
 
 use crate::error::{
-    ErrorSlot, Failure, Result, ScahError, ScahStatus, guard, guard_value, out_handle,
+    ErrorSlot, Failure, ScahError, ScahStatus, guard, guard_value, out_handle, slice,
 };
 use scah_ffi::utf16::{LoneSurrogateError, LoneSurrogates, Utf16Encoder};
+use scah_ffi::{MAX_HTML_LEN, check_html_len};
 
 /// HTML being encoded as UTF-8 from UTF-16 pieces.
 ///
@@ -38,8 +39,8 @@ pub unsafe extern "C" fn scah_html_new(
     guard(out_error, || {
         // SAFETY: the caller passes a NULL or writable `out_html`.
         let out_html = unsafe { out_handle(out_html, "out_html") }?;
-        // The parser rejects 4 GiB or more, so reserving more is pointless.
-        let capacity = capacity.min(u32::MAX as usize);
+        // The parser rejects longer HTML, so reserving more is pointless.
+        let capacity = capacity.min(MAX_HTML_LEN);
         let encoder =
             Utf16Encoder::with_capacity(capacity, lone_surrogates(reject_lone_surrogates));
         let html = Box::new(ScahHtml { encoder });
@@ -71,9 +72,9 @@ pub unsafe extern "C" fn scah_html_push_utf16(
         // SAFETY: the caller passes NULL or live HTML that no other call uses.
         let html = unsafe { html.as_mut() }.ok_or_else(|| Failure::null("html"))?;
         // Every unit encodes to at least one byte.
-        check_input_size(html.encoder.len().saturating_add(len))?;
+        check_html_len(html.encoder.len().saturating_add(len))?;
         // SAFETY: the caller passes `len` readable units.
-        let units = unsafe { utf16_slice(units, len) }?;
+        let units = unsafe { slice(units, len, "units") }?;
         html.encoder.push(units)?;
         Ok(())
     })
@@ -102,7 +103,7 @@ pub unsafe extern "C" fn scah_html_reserve(
         // SAFETY: the caller passes NULL or live HTML that no other call uses.
         let html = unsafe { html.as_mut() }.ok_or_else(|| Failure::null("html"))?;
         // Every unit encodes to at least one byte.
-        check_input_size(html.encoder.len().saturating_add(len))?;
+        check_html_len(html.encoder.len().saturating_add(len))?;
         html.encoder.reserve(len);
         Ok(())
     })
@@ -129,31 +130,6 @@ pub(crate) fn lone_surrogates(reject: bool) -> LoneSurrogates {
     } else {
         LoneSurrogates::Replace
     }
-}
-
-/// Fail for HTML of `len` bytes or more that the parser would reject anyway.
-pub(crate) fn check_input_size(len: usize) -> Result<()> {
-    if len >= u32::MAX as usize {
-        return Err(Failure::new(
-            ScahStatus::InputTooLarge,
-            "the HTML is 4 GiB or longer",
-        ));
-    }
-    Ok(())
-}
-
-/// # Safety
-///
-/// `units` must be NULL with `len` 0, or point to `len` readable units.
-pub(crate) unsafe fn utf16_slice<'a>(units: *const u16, len: usize) -> Result<&'a [u16]> {
-    if len == 0 {
-        return Ok(&[]);
-    }
-    if units.is_null() {
-        return Err(Failure::null("html"));
-    }
-    // SAFETY: guaranteed by the caller.
-    Ok(unsafe { std::slice::from_raw_parts(units, len) })
 }
 
 impl From<LoneSurrogateError> for Failure {
@@ -311,9 +287,11 @@ mod tests {
         let status = unsafe { scah_html_reserve(ptr::null_mut(), 1, ptr::null_mut()) };
         assert_eq!(status, ScahStatus::NullPointer);
         let html = new_html(false);
+        let mut error = ptr::null_mut();
         // SAFETY: a NULL pointer with a length is reported, not read.
-        let status = unsafe { scah_html_push_utf16(html, ptr::null(), 1, ptr::null_mut()) };
+        let status = unsafe { scah_html_push_utf16(html, ptr::null(), 1, &mut error) };
         assert_eq!(status, ScahStatus::NullPointer);
+        assert_eq!(take_message(error), "`units` must not be NULL");
         // SAFETY: empty input may be NULL.
         let status = unsafe { scah_html_push_utf16(html, ptr::null(), 0, ptr::null_mut()) };
         assert_eq!(status, ScahStatus::Ok);

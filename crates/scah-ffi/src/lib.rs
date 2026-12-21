@@ -18,13 +18,44 @@
 //!
 //! The [`utf16`] module encodes UTF-16 strings, such as Java's and .NET's, as
 //! the UTF-8 HTML an [`OwnedStore`] parses, in one pass.
+//!
+//! The C and JNI bindings also share the rules they apply before parsing and
+//! when reading elements by id: [`check_html_len`], [`OwnedStore::element`],
+//! and the [`panic_message`] they report for a contained panic.
 
 pub mod arrow;
 pub mod utf16;
 
 use scah::lazy::LazyQueryBuilder;
-use scah::{ParseError, Query, SelectorParseError, Store};
+use scah::{ElementId, ElementRef, ParseError, Query, SelectorParseError, Store};
+use std::any::Any;
 use std::sync::Arc;
+
+/// The longest HTML, in bytes, that scah parses: the store indexes it with
+/// 32-bit offsets, so it must be shorter than 4 GiB.
+pub const MAX_HTML_LEN: usize = u32::MAX as usize - 1;
+
+/// Fail with [`ParseError::InputTooLarge`] for HTML of `len` bytes that the
+/// parser would reject, so a binding can do so before copying or encoding it.
+pub fn check_html_len(len: usize) -> Result<(), ParseError> {
+    if len > MAX_HTML_LEN {
+        return Err(ParseError::InputTooLarge);
+    }
+    Ok(())
+}
+
+/// The message a binding reports for a panic it caught instead of letting it
+/// unwind into foreign code.
+pub fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    let detail = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+    match detail {
+        Some(detail) => format!("internal panic in scah: {detail}"),
+        None => "internal panic in scah".to_owned(),
+    }
+}
 
 /// A compiled query that owns its selector strings.
 #[derive(Clone)]
@@ -93,7 +124,39 @@ impl OwnedStore {
     pub fn store(&self) -> &Store<'_, '_> {
         &self.store
     }
+
+    /// The element with row id `id`, for a binding that hands ids to foreign
+    /// code and must check the ones it gets back.
+    pub fn element(&self, id: usize) -> Result<ElementRef<'_, '_, '_>, ElementOutOfBounds> {
+        // Foreign callers can supply ids wider than the store's u32 rows.
+        let store_len = self.store.len();
+        if id >= store_len {
+            return Err(ElementOutOfBounds { id, store_len });
+        }
+        self.store
+            .element(ElementId::from(id))
+            .ok_or(ElementOutOfBounds { id, store_len })
+    }
 }
+
+/// An element id at or past the end of its store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElementOutOfBounds {
+    pub id: usize,
+    pub store_len: usize,
+}
+
+impl std::fmt::Display for ElementOutOfBounds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "element id {} is out of bounds for a store of {} elements",
+            self.id, self.store_len
+        )
+    }
+}
+
+impl std::error::Error for ElementOutOfBounds {}
 
 #[cfg(test)]
 mod tests {
@@ -167,6 +230,50 @@ mod tests {
     #[test]
     fn reports_invalid_selectors_at_build() {
         assert!(OwnedQuery::build(LazyQuery::all("a[".to_owned(), Save::none())).is_err());
+    }
+
+    #[test]
+    fn checks_html_len_against_the_parser_limit() {
+        assert_eq!(check_html_len(MAX_HTML_LEN), Ok(()));
+        assert_eq!(
+            check_html_len(MAX_HTML_LEN + 1),
+            Err(ParseError::InputTooLarge)
+        );
+        assert_eq!(MAX_HTML_LEN + 1, u32::MAX as usize);
+    }
+
+    #[test]
+    fn element_ids_are_bounds_checked() {
+        let q = query(LazyQuery::all("a".to_owned(), Save::none()));
+        let store = OwnedStore::parse("<a></a><a></a>".into(), &[&q]).unwrap();
+        assert_eq!(store.element(1).unwrap().name(), "a");
+        assert_eq!(store.element(usize::MAX).unwrap_err().id, usize::MAX);
+        let err = store.element(2).unwrap_err();
+        assert_eq!(
+            err,
+            ElementOutOfBounds {
+                id: 2,
+                store_len: 2
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "element id 2 is out of bounds for a store of 2 elements"
+        );
+    }
+
+    #[test]
+    fn panic_messages_carry_the_detail() {
+        let message = |body: fn()| panic_message(std::panic::catch_unwind(body).unwrap_err());
+        assert_eq!(message(|| panic!("boom")), "internal panic in scah: boom");
+        assert_eq!(
+            message(|| panic!("boom {}", 7)),
+            "internal panic in scah: boom 7"
+        );
+        assert_eq!(
+            message(|| std::panic::panic_any(7)),
+            "internal panic in scah"
+        );
     }
 
     #[test]

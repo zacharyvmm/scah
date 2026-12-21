@@ -259,6 +259,14 @@ breaking change). Rust code that reads results needs the changes in
 - `query!` reported "too many segments" for a save expression with too few
   path segments, such as `all()`. Any path other than `Save::<constructor>()`
   now gets an error that names the expected form. ([#178])
+- `scah_html_push_utf16` with a NULL `units` and a non-zero length reported
+  `` `html` must not be NULL `` instead of naming `units`. ([#159])
+- Java reports the same messages on JNI as on the Foreign Function and Memory
+  API: a contained panic is `internal panic in scah: …` rather than
+  `scah panicked: …`. HTML of 4 GiB or more fails with
+  `HTML input must be shorter than 4 GiB`, as Rust's `ParseError` says, in
+  every binding, rather than `the HTML is 4 GiB or longer` when the C ABI or
+  JNI caught it before parsing. ([#159])
 
 ### Migrating from 0.1
 
@@ -429,6 +437,7 @@ See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 [#151]: https://github.com/zacharyvmm/scah/pull/151
 [#153]: https://github.com/zacharyvmm/scah/issues/153
 [#154]: https://github.com/zacharyvmm/scah/pull/154
+[#159]: https://github.com/zacharyvmm/scah/pull/159
 [#163]: https://github.com/zacharyvmm/scah/pull/163
 [#178]: https://github.com/zacharyvmm/scah/pull/178
 [#187]: https://github.com/zacharyvmm/scah/pull/187

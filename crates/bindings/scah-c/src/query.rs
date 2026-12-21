@@ -1,11 +1,11 @@
 //! Query builders and compiled queries.
 
 use crate::error::{
-    ErrorSlot, Failure, Result, ScahError, ScahStatus, deref, guard, guard_value, out_handle,
+    ErrorSlot, Failure, Result, ScahError, ScahStatus, deref, guard, guard_value, out_handle, slice,
 };
 use crate::string::ScahStringView;
-use scah::Save;
 use scah::lazy::{LazyQuery, LazyQueryBuilder};
+use scah::{Save, SelectionKind};
 use scah_ffi::OwnedQuery;
 
 /// What to keep for each element a query section matches.
@@ -55,7 +55,7 @@ pub struct ScahQuery {
 }
 
 unsafe fn new_builder(
-    first: bool,
+    kind: SelectionKind,
     selector: ScahStringView,
     save: ScahSave,
     out_builder: *mut *mut ScahQueryBuilder,
@@ -68,10 +68,9 @@ unsafe fn new_builder(
         let out_builder = unsafe { out_handle(out_builder, "out_builder") }?;
         // SAFETY: the caller passes a readable selector view.
         let selector = unsafe { selector.to_str("selector") }?.to_owned();
-        let inner = if first {
-            LazyQuery::first(selector, save.into())
-        } else {
-            LazyQuery::all(selector, save.into())
+        let inner = match kind {
+            SelectionKind::All => LazyQuery::all(selector, save.into()),
+            SelectionKind::First => LazyQuery::first(selector, save.into()),
         };
         let builder = Box::into_raw(Box::new(ScahQueryBuilder { inner }));
         // SAFETY: checked non-NULL and writable above.
@@ -81,7 +80,7 @@ unsafe fn new_builder(
 }
 
 unsafe fn push_section(
-    first: bool,
+    kind: SelectionKind,
     builder: *mut ScahQueryBuilder,
     selector: ScahStringView,
     save: ScahSave,
@@ -94,11 +93,10 @@ unsafe fn push_section(
         let builder = unsafe { builder.as_mut() }.ok_or_else(|| Failure::null("builder"))?;
         // SAFETY: the caller passes a readable selector view.
         let selector = unsafe { selector.to_str("selector") }?.to_owned();
-        if first {
-            builder.inner.first_mut(selector, save.into());
-        } else {
-            builder.inner.all_mut(selector, save.into());
-        }
+        match kind {
+            SelectionKind::All => builder.inner.all_mut(selector, save.into()),
+            SelectionKind::First => builder.inner.first_mut(selector, save.into()),
+        };
         Ok(())
     })
 }
@@ -122,7 +120,7 @@ pub unsafe extern "C" fn scah_query_builder_new_all(
     out_error: *mut *mut ScahError,
 ) -> ScahStatus {
     // SAFETY: forwarded caller guarantees.
-    unsafe { new_builder(false, selector, save, out_builder, out_error) }
+    unsafe { new_builder(SelectionKind::All, selector, save, out_builder, out_error) }
 }
 
 /// Start a query whose first section matches only the first element selected
@@ -141,7 +139,7 @@ pub unsafe extern "C" fn scah_query_builder_new_first(
     out_error: *mut *mut ScahError,
 ) -> ScahStatus {
     // SAFETY: forwarded caller guarantees.
-    unsafe { new_builder(true, selector, save, out_builder, out_error) }
+    unsafe { new_builder(SelectionKind::First, selector, save, out_builder, out_error) }
 }
 
 /// Append a section that matches every element selected by `selector` inside
@@ -159,7 +157,7 @@ pub unsafe extern "C" fn scah_query_builder_all(
     out_error: *mut *mut ScahError,
 ) -> ScahStatus {
     // SAFETY: forwarded caller guarantees.
-    unsafe { push_section(false, builder, selector, save, out_error) }
+    unsafe { push_section(SelectionKind::All, builder, selector, save, out_error) }
 }
 
 /// Append a section that matches only the first element selected by
@@ -176,7 +174,7 @@ pub unsafe extern "C" fn scah_query_builder_first(
     out_error: *mut *mut ScahError,
 ) -> ScahStatus {
     // SAFETY: forwarded caller guarantees.
-    unsafe { push_section(true, builder, selector, save, out_error) }
+    unsafe { push_section(SelectionKind::First, builder, selector, save, out_error) }
 }
 
 /// Nest copies of `children` under the builder's last section.
@@ -205,12 +203,8 @@ pub unsafe extern "C" fn scah_query_builder_then(
         if builder.is_null() {
             return Err(Failure::null("builder"));
         }
-        let children: &[*const ScahQueryBuilder] = match count {
-            0 => &[],
-            _ if children.is_null() => return Err(Failure::null("children")),
-            // SAFETY: the caller guarantees `count` readable pointers.
-            _ => unsafe { std::slice::from_raw_parts(children, count) },
-        };
+        // SAFETY: the caller passes `count` readable pointers.
+        let children = unsafe { slice(children, count, "children") }?;
         // Copy the children before borrowing `builder` mutably, since a
         // builder may be one of its own children.
         let children = children

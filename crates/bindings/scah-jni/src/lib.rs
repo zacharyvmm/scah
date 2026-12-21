@@ -20,8 +20,9 @@ use jni::{Env, EnvUnowned, jni_sig, jni_str};
 use scah::lazy::{LazyQuery, LazyQueryBuilder};
 use scah::{ElementId, ElementRef, ParseError, QuerySectionId, Save};
 use scah_ffi::utf16::{LoneSurrogates, Utf16Encoder};
-use scah_ffi::{OwnedQuery, OwnedStore};
-use std::any::Any;
+use scah_ffi::{
+    ElementOutOfBounds, MAX_HTML_LEN, OwnedQuery, OwnedStore, check_html_len, panic_message,
+};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Bumped with every incompatible change to the native methods, so a jar and
@@ -77,6 +78,12 @@ impl From<ParseError> for Failure {
     }
 }
 
+impl From<ElementOutOfBounds> for Failure {
+    fn from(error: ElementOutOfBounds) -> Self {
+        Failure::Scah(INDEX_OUT_OF_BOUNDS, error.to_string())
+    }
+}
+
 type Result<T> = std::result::Result<T, Failure>;
 
 /// Run the body of a native method, turning failures and panics into Java
@@ -111,15 +118,6 @@ fn throw(env: &mut Env<'_>, status: jint, message: &str) -> jni::errors::Result<
     )?;
     let exception = env.cast_local::<JThrowable>(exception)?;
     env.throw(exception)
-}
-
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
-    let detail = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("no message");
-    format!("scah panicked: {detail}")
 }
 
 fn string(env: &Env<'_>, value: &JString<'_>) -> Result<String> {
@@ -176,19 +174,17 @@ unsafe fn free<T>(handle: jlong) {
 /// `store` must be a live store handle.
 unsafe fn element<'a>(store: jlong, element: jlong) -> Result<ElementRef<'a, 'a, 'a>> {
     // SAFETY: guaranteed by the caller.
-    let store = unsafe { borrow::<OwnedStore>(store) }.store();
-    usize::try_from(element)
-        .ok()
-        .and_then(|id| store.element(ElementId::from(id)))
-        .ok_or_else(|| {
-            Failure::Scah(
-                INDEX_OUT_OF_BOUNDS,
-                format!(
-                    "element id {element} is out of bounds for a store of {} elements",
-                    store.len()
-                ),
-            )
-        })
+    let store = unsafe { borrow::<OwnedStore>(store) };
+    let id = usize::try_from(element).map_err(|_| {
+        Failure::Scah(
+            INDEX_OUT_OF_BOUNDS,
+            format!(
+                "element id {element} is out of bounds for a store of {} elements",
+                store.store().len()
+            ),
+        )
+    })?;
+    Ok(store.element(id)?)
 }
 
 /// `ids` as a Java array, or null when the selector or index that looked
@@ -351,8 +347,8 @@ pub extern "system" fn Java_io_github_zacharyvmm_scah_JniBackend_htmlNew0<'local
     capacity: jlong,
 ) -> jlong {
     call(&mut env, |_| {
-        // The parser rejects 4 GiB or more, so reserving more is pointless.
-        let capacity = (capacity.max(0) as u64).min(u64::from(u32::MAX)) as usize;
+        // The parser rejects longer HTML, so reserving more is pointless.
+        let capacity = (capacity.max(0) as u64).min(MAX_HTML_LEN as u64) as usize;
         Ok(into_handle(Utf16Encoder::with_capacity(
             capacity,
             LoneSurrogates::Replace,
@@ -428,12 +424,8 @@ pub extern "system" fn Java_io_github_zacharyvmm_scah_JniBackend_htmlPush0<'loca
         // SAFETY: the Java side owns the HTML and uses it from one thread.
         let html = unsafe { borrow_mut::<Utf16Encoder>(html) };
         let length = length.max(0) as usize;
-        if html.len().saturating_add(length) >= u32::MAX as usize {
-            return Err(Failure::Scah(
-                INPUT_TOO_LARGE,
-                "the HTML is 4 GiB or longer".into(),
-            ));
-        }
+        // Every unit encodes to at least one byte.
+        check_html_len(html.len().saturating_add(length))?;
         // Grow the buffer before pinning: a reallocation copies the whole
         // document so far. Encoding is then bounded by `length`, which the
         // Java side keeps to one block, so the pin is short.
