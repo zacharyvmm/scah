@@ -319,6 +319,12 @@ impl<'query> QueryBuilder<'query> {
                     if path.first().is_some_and(Transition::is_scope_anchor)
                         && (path.len() > normalized.len() || !source_anchor)
                     {
+                        if path.len() == 1 {
+                            return Err(SelectorParseError::new(
+                                "terminal :scope selectors are not supported",
+                                0,
+                            ));
+                        }
                         path.remove(0);
                     }
                 }
@@ -746,6 +752,21 @@ mod tests {
         assert_eq!(query.states.len(), 2);
         assert_eq!(query.states[1].guard, Combinator::Child);
         assert_eq!(query.queries[1].source, "section > a");
+    }
+
+    #[test]
+    fn append_rejects_terminal_scope_anchor_introduced_by_predicate_edit() {
+        let scope = Query::all(":scope", Save::none()).unwrap();
+        let mut child = Query::all("a", Save::none()).unwrap();
+        child.states[0].set_predicate(scope.states[0].predicate().clone());
+
+        let mut parent = Query::all("main", Save::none()).unwrap();
+        let error = parent.append(QuerySectionId(0), child).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "terminal :scope selectors are not supported"
+        );
+        assert_eq!(parent.build().states.len(), 1);
     }
 
     const NESTING_ERROR: &str = "selector nesting exceeds the maximum depth";
