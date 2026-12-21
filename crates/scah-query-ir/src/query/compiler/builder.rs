@@ -305,10 +305,10 @@ impl<'query> QueryBuilder<'query> {
             if section.parent.is_none() {
                 let scoped =
                     Transition::compile_selector_list(section.source, SelectorScope::Nested)?;
-                for (path, normalized) in paths.iter_mut().zip(scoped) {
-                    // Compare per alternative. A second :scope after an
-                    // anchor is an ordinary step, even in a factory path.
-                    if path.len() == normalized.len() + 1 && path[0].is_scope_anchor() {
+                for (path, _) in paths.iter_mut().zip(scoped) {
+                    // Predicate edits can introduce an anchor absent from the
+                    // source, so the compiled leading transition decides.
+                    if path.first().is_some_and(Transition::is_scope_anchor) {
                         path.remove(0);
                     }
                 }
@@ -721,6 +721,21 @@ mod tests {
         assert_eq!(error.message(), "compound :scope anchors are not supported");
         assert_eq!(error.position(), 3);
         assert_eq!(builder.build(), before);
+    }
+
+    #[test]
+    fn append_removes_scope_anchor_introduced_by_predicate_edit() {
+        let scope = Query::all(":scope", Save::none()).unwrap();
+        let mut child = Query::all("section > a", Save::none()).unwrap();
+        child.states[0].set_predicate(scope.states[0].predicate().clone());
+
+        let mut parent = Query::all("main", Save::none()).unwrap();
+        parent.append(QuerySectionId(0), child).unwrap();
+        let query = parent.build();
+
+        assert_eq!(query.states.len(), 2);
+        assert_eq!(query.states[1].guard, Combinator::Child);
+        assert_eq!(query.queries[1].source, "section > a");
     }
 
     const NESTING_ERROR: &str = "selector nesting exceeds the maximum depth";
