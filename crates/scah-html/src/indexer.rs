@@ -26,6 +26,7 @@ const INDEX_AHEAD_MARKUP_WINDOW_BYTES: usize = 1024;
 const INDEX_AHEAD_MAX_MARKUP_PERCENT: usize = 50;
 const INDEX_AHEAD_MAX_SAMPLED_TAG_BYTES: usize = 1024;
 const INDEX_AHEAD_MAX_UNKNOWN_PROBE_BYTES: usize = 4 * 1024;
+const INDEX_AHEAD_QUOTE_LOOKBEHIND_BYTES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexingMode {
@@ -276,14 +277,10 @@ pub(crate) struct PackedTagIndexer {
 }
 
 impl PackedTagIndexer {
-    fn prepare_masks(&mut self, source: &[u8]) {
-        self.cache.reset_for(source);
-    }
-
     fn masks(&mut self, source: &[u8], base: usize) -> ClassMasks {
         debug_assert_eq!(base % SIMD_BLOCK_BYTES, 0);
         debug_assert!(base + SIMD_BLOCK_BYTES <= source.len());
-        self.prepare_masks(source);
+        self.cache.reset_for(source);
         let block = base / SIMD_BLOCK_BYTES;
         if !self.cache.contains(block) {
             let total_blocks = source.len() / SIMD_BLOCK_BYTES;
@@ -652,7 +649,7 @@ impl TagIndexer for ScalarTagIndexer {
 impl TagIndexer for PackedTagIndexer {
     fn prepare(&mut self, source: &[u8]) {
         self.cache.forget();
-        self.prepare_masks(source);
+        self.cache.reset_for(source);
     }
 
     fn next(&mut self, source: &[u8], from: usize) -> Option<TagEvent> {
@@ -702,15 +699,21 @@ fn find_sampled_tag_end(source: &[u8], mut position: usize, limit: usize) -> Opt
     None
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum SampleLexicalState {
-    #[default]
-    Normal,
+/// How much of one sample window its tags cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowMarkup {
+    Measured {
+        markup_bytes: usize,
+    },
+    /// A tag in the window does not end within
+    /// `INDEX_AHEAD_MAX_SAMPLED_TAG_BYTES`.
     OversizedTag,
-    Unknown,
+    /// No `<` precedes the window within `INDEX_AHEAD_MAX_SAMPLED_TAG_BYTES`,
+    /// so it may start in a text run or inside a long tag.
+    UnknownStart,
 }
 
-fn sampled_markup_bytes(source: &[u8], start: usize, end: usize) -> (usize, SampleLexicalState) {
+fn measure_window_markup(source: &[u8], start: usize, end: usize) -> WindowMarkup {
     let mut markup_bytes = 0;
     let mut position = if start == 0 {
         0
@@ -720,7 +723,7 @@ fn sampled_markup_bytes(source: &[u8], start: usize, end: usize) -> (usize, Samp
             .iter()
             .rposition(|&byte| byte == b'<')
         else {
-            return (0, SampleLexicalState::Unknown);
+            return WindowMarkup::UnknownStart;
         };
         anchor_start + offset
     };
@@ -734,46 +737,45 @@ fn sampled_markup_bytes(source: &[u8], start: usize, end: usize) -> (usize, Samp
             .len()
             .min(tag_start + INDEX_AHEAD_MAX_SAMPLED_TAG_BYTES + 1);
         let Some(tag_end) = find_sampled_tag_end(source, tag_start + 1, scan_limit) else {
-            return (
-                markup_bytes + end.saturating_sub(tag_start),
-                SampleLexicalState::OversizedTag,
-            );
+            return WindowMarkup::OversizedTag;
         };
         markup_bytes += end.min(tag_end).saturating_sub(start.max(tag_start));
         position = tag_end.max(tag_start + 1);
     }
 
-    (markup_bytes, SampleLexicalState::Normal)
+    WindowMarkup::Measured { markup_bytes }
 }
 
-fn resolve_unknown_sample_start(source: &[u8], start: usize) -> (SampleLexicalState, usize) {
+/// Direct bounded tag parsing, or a quote just before the first delimiter
+/// after an unknown start, is strong enough evidence of an oversized tag to
+/// reject the extra indexing pass outright.
+fn has_oversized_tag(source: &[u8], markup: WindowMarkup, start: usize) -> bool {
+    match markup {
+        WindowMarkup::OversizedTag => true,
+        // A `>` in ordinary text is common, and an ordinary next `<` is no
+        // evidence that the preceding text belonged to a tag. Only the quote
+        // before the delimiter is.
+        WindowMarkup::UnknownStart => {
+            let delimiter = first_tag_delimiter_within_probe(source, start);
+            delimiter.is_some_and(|at| has_quoted_tag_end(source, at))
+        }
+        WindowMarkup::Measured { .. } => false,
+    }
+}
+
+fn first_tag_delimiter_within_probe(source: &[u8], start: usize) -> Option<usize> {
     let probe_end = source
         .len()
         .min(start.saturating_add(INDEX_AHEAD_MAX_UNKNOWN_PROBE_BYTES));
-    let Some(offset) = source[start..probe_end]
+    source[start..probe_end]
         .iter()
         .position(|&byte| matches!(byte, b'<' | b'>'))
-    else {
-        return (SampleLexicalState::Unknown, probe_end);
-    };
-    let boundary = start + offset;
-    let state = match source[boundary] {
-        // A `>` in ordinary text is common. Tail probing handles a quoted
-        // tag end separately, where the preceding quote is useful evidence.
-        b'>' => SampleLexicalState::Normal,
-        // Reaching any `<` first means the sample began in a text run. The
-        // bounded parser above handles a tag whose opening delimiter is close
-        // enough to establish; an ordinary next tag is not evidence that the
-        // preceding text belonged to an oversized tag.
-        b'<' => SampleLexicalState::Normal,
-        _ => unreachable!(),
-    };
-    (state, boundary)
+        .map(|offset| start + offset)
 }
 
-fn has_quoted_tag_end(source: &[u8], boundary: usize) -> bool {
-    let mut position = boundary;
-    for _ in 0..16 {
+fn has_quoted_tag_end(source: &[u8], delimiter: usize) -> bool {
+    let mut position = delimiter;
+    for _ in 0..INDEX_AHEAD_QUOTE_LOOKBEHIND_BYTES {
         let Some(&byte) = position.checked_sub(1).and_then(|index| source.get(index)) else {
             return false;
         };
@@ -790,11 +792,7 @@ fn has_quoted_tag_end(source: &[u8], boundary: usize) -> bool {
 struct AheadWindowSample {
     bytes: usize,
     less_than_count: usize,
-    markup_bytes: usize,
-    lexical_state: SampleLexicalState,
-    // Direct bounded tag parsing and an end-aligned `>` probe are strong
-    // enough signals to reject the extra indexing pass immediately.
-    decisive_oversized_tag: bool,
+    markup: Option<WindowMarkup>,
 }
 
 impl AheadWindowSample {
@@ -806,72 +804,66 @@ impl AheadWindowSample {
     }
 
     fn is_markup_heavy(self) -> bool {
-        self.lexical_state == SampleLexicalState::OversizedTag
-            || (self.lexical_state == SampleLexicalState::Normal
-                && self.markup_bytes * 100 > self.bytes * INDEX_AHEAD_MAX_MARKUP_PERCENT)
+        match self.markup {
+            Some(WindowMarkup::Measured { markup_bytes }) => {
+                markup_bytes * 100 > self.bytes * INDEX_AHEAD_MAX_MARKUP_PERCENT
+            }
+            Some(WindowMarkup::OversizedTag) => true,
+            Some(WindowMarkup::UnknownStart) | None => false,
+        }
     }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 struct AheadSample {
     windows: [AheadWindowSample; INDEX_AHEAD_SAMPLE_WINDOWS],
-    decisive_oversized_tag: bool,
+    has_oversized_tag: bool,
 }
 
 impl AheadSample {
-    fn should_index_ahead(self, attributes_may_be_parsed: bool) -> bool {
+    fn should_index_ahead(self) -> bool {
         let dense_windows = self
             .windows
             .iter()
             .filter(|window| window.is_dense())
             .count();
-        if dense_windows * 2 >= INDEX_AHEAD_SAMPLE_WINDOWS {
-            return false;
-        }
-
-        if attributes_may_be_parsed && self.decisive_oversized_tag {
-            return false;
-        }
+        let mostly_dense = dense_windows * 2 >= INDEX_AHEAD_SAMPLE_WINDOWS;
 
         let sampled_tags = self
             .windows
             .iter()
             .map(|window| window.less_than_count)
             .sum::<usize>();
-        if sampled_tags < INDEX_AHEAD_MIN_SAMPLED_TAGS {
-            return false;
-        }
+        let too_few_tags = sampled_tags < INDEX_AHEAD_MIN_SAMPLED_TAGS;
 
-        !attributes_may_be_parsed
-            || self
-                .windows
-                .iter()
-                .filter(|window| window.is_markup_heavy())
-                .count()
-                * 2
-                < INDEX_AHEAD_SAMPLE_WINDOWS
+        let markup_heavy_windows = self
+            .windows
+            .iter()
+            .filter(|window| window.is_markup_heavy())
+            .count();
+        let mostly_markup = markup_heavy_windows * 2 >= INDEX_AHEAD_SAMPLE_WINDOWS;
+
+        !mostly_dense && !too_few_tags && !mostly_markup && !self.has_oversized_tag
     }
 }
 
 fn sample_ahead_windows(
     source: &[u8],
     classifier: BlockClassifier,
-    window_bytes: usize,
-    measure_markup: bool,
+    policy: IndexAheadPolicy,
 ) -> AheadSample {
     let mut sample = AheadSample::default();
     let window_stride = source.len() / INDEX_AHEAD_SAMPLE_WINDOWS;
-    let window_capacity = window_bytes.min(window_stride);
+    let window_capacity = policy.sample_window_bytes.min(window_stride);
 
     // Sample all four representative quarters. The tail lexical probe below
     // is separate so it cannot replace the 75% shape sample.
-    for window in 0..INDEX_AHEAD_SAMPLE_WINDOWS {
+    for (window, current) in sample.windows.iter_mut().enumerate() {
         let start = window_stride * window;
         let available = source.len().saturating_sub(start).min(window_capacity);
         let bytes = available / SIMD_BLOCK_BYTES * SIMD_BLOCK_BYTES;
         let end = start + bytes;
 
-        let current = &mut sample.windows[window];
         current.bytes = bytes;
         current.less_than_count = (start..end)
             .step_by(SIMD_BLOCK_BYTES)
@@ -882,44 +874,72 @@ fn sample_ahead_windows(
                     .count_ones() as usize
             })
             .sum::<usize>();
-        if measure_markup {
-            (current.markup_bytes, current.lexical_state) =
-                sampled_markup_bytes(source, start, end);
-            current.decisive_oversized_tag =
-                current.lexical_state == SampleLexicalState::OversizedTag;
-            sample.decisive_oversized_tag |= current.decisive_oversized_tag;
-            if current.lexical_state == SampleLexicalState::Unknown {
-                let (state, boundary) = resolve_unknown_sample_start(source, start);
-                current.lexical_state = state;
-                current.decisive_oversized_tag = state == SampleLexicalState::OversizedTag
-                    || (state == SampleLexicalState::Normal
-                        && has_quoted_tag_end(source, boundary));
-                sample.decisive_oversized_tag |= current.decisive_oversized_tag;
-            }
+        if policy.measures_markup {
+            let markup = measure_window_markup(source, start, end);
+            current.markup = Some(markup);
+            sample.has_oversized_tag |= has_oversized_tag(source, markup, start);
         }
     }
 
-    if measure_markup {
-        let suffix_start = source
-            .len()
-            .saturating_sub(INDEX_AHEAD_MAX_UNKNOWN_PROBE_BYTES);
-        let tail_end = source[suffix_start..]
-            .iter()
-            .position(|&byte| byte == b'<')
-            .map_or(source.len(), |offset| suffix_start + offset);
-        let tail_start = tail_end.saturating_sub(window_capacity);
-        if tail_end > tail_start {
-            let (_, lexical_state) = sampled_markup_bytes(source, tail_start, tail_end);
-            let (resolved_state, boundary) = resolve_unknown_sample_start(source, tail_start);
-            let quoted_tag_end = has_quoted_tag_end(source, boundary);
-            sample.decisive_oversized_tag |= lexical_state == SampleLexicalState::OversizedTag
-                || (lexical_state == SampleLexicalState::Unknown
-                    && resolved_state == SampleLexicalState::Normal
-                    && quoted_tag_end);
-        }
+    if policy.measures_markup {
+        sample.has_oversized_tag |= tail_has_oversized_tag(source, window_capacity);
     }
 
     sample
+}
+
+fn tail_has_oversized_tag(source: &[u8], window_capacity: usize) -> bool {
+    let suffix_start = source
+        .len()
+        .saturating_sub(INDEX_AHEAD_MAX_UNKNOWN_PROBE_BYTES);
+    let tail_end = source[suffix_start..]
+        .iter()
+        .position(|&byte| byte == b'<')
+        .map_or(source.len(), |offset| suffix_start + offset);
+    let tail_start = tail_end.saturating_sub(window_capacity);
+    if tail_start == tail_end {
+        return false;
+    }
+
+    let markup = measure_window_markup(source, tail_start, tail_end);
+    has_oversized_tag(source, markup, tail_start)
+}
+
+/// What [`IndexingMode::Adaptive`] samples before it indexes a document
+/// ahead.
+#[derive(Debug, Clone, Copy)]
+struct IndexAheadPolicy {
+    min_document_bytes: usize,
+    sample_window_bytes: usize,
+    measures_markup: bool,
+}
+
+impl IndexAheadPolicy {
+    const DENSITY_ONLY: Self = Self {
+        min_document_bytes: INDEX_AHEAD_MIN_BYTES,
+        sample_window_bytes: INDEX_AHEAD_DENSITY_WINDOW_BYTES,
+        measures_markup: false,
+    };
+
+    const ATTRIBUTE_SENSITIVE: Self = Self {
+        min_document_bytes: INDEX_AHEAD_MIN_ATTRIBUTE_BYTES,
+        sample_window_bytes: INDEX_AHEAD_MARKUP_WINDOW_BYTES,
+        measures_markup: true,
+    };
+}
+
+fn should_index_ahead(
+    source: &[u8],
+    classifier: BlockClassifier,
+    policy: IndexAheadPolicy,
+) -> bool {
+    let too_small = source.len() < policy.min_document_bytes;
+    if too_small || !fits_tape(source) {
+        return false;
+    }
+
+    let sample = sample_ahead_windows(source, classifier, policy);
+    sample.should_index_ahead()
 }
 
 /// Chooses a backend once per document: the structural tape where sampling
@@ -930,9 +950,8 @@ pub struct AutoTagIndexer {
     scalar: ScalarTagIndexer,
     rolling: Option<PackedTagIndexer>,
     tape: Option<TapeTagIndexer>,
-    allow_index_ahead: bool,
-    force_tape: bool,
-    attributes_may_be_parsed: bool,
+    mode: IndexingMode,
+    index_ahead_policy: IndexAheadPolicy,
 }
 
 impl Default for AutoTagIndexer {
@@ -945,43 +964,18 @@ impl AutoTagIndexer {
     pub fn new(mode: IndexingMode, attributes_may_be_parsed: bool) -> Self {
         let classifier = BlockClassifier::default();
         let accelerated = classifier.is_accelerated();
+        let index_ahead_policy = if attributes_may_be_parsed {
+            IndexAheadPolicy::ATTRIBUTE_SENSITIVE
+        } else {
+            IndexAheadPolicy::DENSITY_ONLY
+        };
         Self {
             scalar: ScalarTagIndexer,
             rolling: accelerated.then(PackedTagIndexer::default),
             tape: None,
-            allow_index_ahead: mode == IndexingMode::Adaptive,
-            force_tape: mode == IndexingMode::ForcedTape,
-            attributes_may_be_parsed,
+            mode,
+            index_ahead_policy,
         }
-    }
-
-    fn should_index_ahead(
-        source: &[u8],
-        classifier: BlockClassifier,
-        attributes_may_be_parsed: bool,
-    ) -> bool {
-        let minimum_bytes = if attributes_may_be_parsed {
-            INDEX_AHEAD_MIN_ATTRIBUTE_BYTES
-        } else {
-            INDEX_AHEAD_MIN_BYTES
-        };
-        if source.len() < minimum_bytes || !fits_tape(source) {
-            return false;
-        }
-
-        let sample_window_bytes = if attributes_may_be_parsed {
-            INDEX_AHEAD_MARKUP_WINDOW_BYTES
-        } else {
-            INDEX_AHEAD_DENSITY_WINDOW_BYTES
-        };
-        let sample = sample_ahead_windows(
-            source,
-            classifier,
-            sample_window_bytes,
-            attributes_may_be_parsed,
-        );
-
-        sample.should_index_ahead(attributes_may_be_parsed)
     }
 
     #[cfg(test)]
@@ -994,26 +988,6 @@ impl AutoTagIndexer {
         self.rolling
             .as_ref()
             .map_or(0, |indexer| indexer.cache.masks.capacity())
-    }
-
-    fn prepare_policy(&mut self, source: &[u8]) {
-        self.tape = None;
-        if let Some(rolling) = &mut self.rolling {
-            rolling.prepare(source);
-        }
-
-        if self.force_tape && fits_tape(source) {
-            self.build_tape(source);
-            return;
-        }
-        let Some(rolling) = self.rolling.as_ref() else {
-            return;
-        };
-        if self.allow_index_ahead
-            && Self::should_index_ahead(source, rolling.classifier, self.attributes_may_be_parsed)
-        {
-            self.build_tape(source);
-        }
     }
 
     fn build_tape(&mut self, source: &[u8]) {
@@ -1033,7 +1007,21 @@ fn fits_tape(source: &[u8]) -> bool {
 impl TagIndexer for AutoTagIndexer {
     #[inline]
     fn prepare(&mut self, source: &[u8]) {
-        self.prepare_policy(source);
+        self.tape = None;
+        if let Some(rolling) = &mut self.rolling {
+            rolling.prepare(source);
+        }
+
+        let index_ahead = match self.mode {
+            IndexingMode::Rolling => false,
+            IndexingMode::Adaptive => self.rolling.as_ref().is_some_and(|rolling| {
+                should_index_ahead(source, rolling.classifier, self.index_ahead_policy)
+            }),
+            IndexingMode::ForcedTape => fits_tape(source),
+        };
+        if index_ahead {
+            self.build_tape(source);
+        }
     }
 
     #[inline]
@@ -1392,10 +1380,9 @@ mod tests {
         let sample = sample_ahead_windows(
             source.as_bytes(),
             BlockClassifier::default(),
-            INDEX_AHEAD_MARKUP_WINDOW_BYTES,
-            true,
+            IndexAheadPolicy::ATTRIBUTE_SENSITIVE,
         );
-        assert!(sample.decisive_oversized_tag);
+        assert!(sample.has_oversized_tag);
 
         let mut indexer = AutoTagIndexer::new(IndexingMode::Adaptive, true);
 
@@ -1419,12 +1406,17 @@ mod tests {
     #[test]
     fn unknown_sample_resolution_stops_at_its_byte_budget() {
         let start = 128;
-        let source = vec![b'x'; start + INDEX_AHEAD_MAX_UNKNOWN_PROBE_BYTES * 2];
+        let mut source = vec![b'x'; start + INDEX_AHEAD_MAX_UNKNOWN_PROBE_BYTES * 2];
+        source[start + INDEX_AHEAD_MAX_UNKNOWN_PROBE_BYTES] = b'>';
 
-        let (state, boundary) = resolve_unknown_sample_start(&source, start);
+        assert_eq!(first_tag_delimiter_within_probe(&source, start), None);
 
-        assert_eq!(state, SampleLexicalState::Unknown);
-        assert_eq!(boundary, start + INDEX_AHEAD_MAX_UNKNOWN_PROBE_BYTES);
+        let last_probed = start + INDEX_AHEAD_MAX_UNKNOWN_PROBE_BYTES - 1;
+        source[last_probed] = b'>';
+        assert_eq!(
+            first_tag_delimiter_within_probe(&source, start),
+            Some(last_probed)
+        );
     }
 
     #[test]
@@ -1432,10 +1424,14 @@ mod tests {
         let start = 128;
         let source = format!("{}<div data-x>text</div>", "x".repeat(start + 256));
 
-        let (state, boundary) = resolve_unknown_sample_start(source.as_bytes(), start);
+        let delimiter = first_tag_delimiter_within_probe(source.as_bytes(), start);
 
-        assert_eq!(state, SampleLexicalState::Normal);
-        assert_eq!(boundary, source.find('<').unwrap());
+        assert_eq!(delimiter, source.find('<'));
+        assert!(!has_oversized_tag(
+            source.as_bytes(),
+            WindowMarkup::UnknownStart,
+            start
+        ));
     }
 
     #[test]
@@ -1446,11 +1442,10 @@ mod tests {
         let sample = sample_ahead_windows(
             source.as_bytes(),
             classifier,
-            INDEX_AHEAD_MARKUP_WINDOW_BYTES,
-            true,
+            IndexAheadPolicy::ATTRIBUTE_SENSITIVE,
         );
 
-        assert!(!sample.decisive_oversized_tag);
+        assert!(!sample.has_oversized_tag);
 
         let mut indexer = AutoTagIndexer::new(IndexingMode::Adaptive, true);
         indexer.prepare(source.as_bytes());
@@ -1501,10 +1496,9 @@ mod tests {
         let sample = sample_ahead_windows(
             source.as_bytes(),
             BlockClassifier::default(),
-            INDEX_AHEAD_MARKUP_WINDOW_BYTES,
-            true,
+            IndexAheadPolicy::ATTRIBUTE_SENSITIVE,
         );
-        assert!(!sample.decisive_oversized_tag);
+        assert!(!sample.has_oversized_tag);
         let mut indexer = AutoTagIndexer::new(IndexingMode::Adaptive, true);
 
         indexer.prepare(source.as_bytes());
