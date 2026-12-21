@@ -361,7 +361,7 @@ impl Scopes {
         let child = save.child as usize;
         let claim_words = program.claim_words();
         for slot in bits::iter_ones(&self.slot_scratch) {
-            if save.first {
+            if save.kind == SelectionKind::First {
                 let claims = &mut self.claims[slot * claim_words..][..claim_words];
                 if bits::contains(claims, child) {
                     continue;

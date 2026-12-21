@@ -43,7 +43,7 @@ use std::ops::Range;
 use scah_html::{AttributeMask, TagId};
 use scah_query_ir::program::bits;
 use scah_query_ir::{
-    Program, SectionIndex, SectionMask, StepMask, StepPlan, StructuralMatchContext,
+    Program, SectionIndex, SectionMask, SelectionKind, StepMask, StepPlan, StructuralMatchContext,
 };
 use smallvec::{SmallVec, smallvec};
 use std::borrow::Cow;
@@ -475,7 +475,7 @@ impl<'q, P: ProgramRef<'q>, const W: usize> Matcher<'q, P, W> {
         'q: 'html,
     {
         let section = info.section;
-        if info.first {
+        if info.kind == SelectionKind::First {
             self.claim_root(section);
         }
         let spec = self.store.program().section(section);

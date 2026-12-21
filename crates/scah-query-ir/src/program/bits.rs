@@ -15,8 +15,8 @@ pub fn set(bits: &mut [u64], index: usize) {
     bits[index / 64] |= 1 << (index % 64);
 }
 
-#[inline]
-pub fn clear(bits: &mut [u64], index: usize) {
+#[cfg(test)]
+fn clear(bits: &mut [u64], index: usize) {
     bits[index / 64] &= !(1 << (index % 64));
 }
 
@@ -31,30 +31,9 @@ pub fn any(bits: &[u64]) -> bool {
 }
 
 #[inline]
-pub fn intersects(left: &[u64], right: &[u64]) -> bool {
-    left.iter()
-        .zip(right)
-        .any(|(left, right)| left & right != 0)
-}
-
-#[inline]
 pub fn or_assign(target: &mut [u64], source: &[u64]) {
     for (target, source) in target.iter_mut().zip(source) {
         *target |= source;
-    }
-}
-
-#[inline]
-pub fn and_assign(target: &mut [u64], source: &[u64]) {
-    for (target, source) in target.iter_mut().zip(source) {
-        *target &= source;
-    }
-}
-
-#[inline]
-pub fn and_not_assign(target: &mut [u64], source: &[u64]) {
-    for (target, source) in target.iter_mut().zip(source) {
-        *target &= !source;
     }
 }
 
