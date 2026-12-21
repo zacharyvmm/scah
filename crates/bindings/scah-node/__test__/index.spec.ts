@@ -390,6 +390,23 @@ test('then accepts a chained child and calls on its own builder', () => {
   ).toEqual(['1'])
 })
 
+test('save getters can re-enter the same builder through a chain alias', () => {
+  for (const method of ['all', 'first'] as const) {
+    const builder = Query.all('main')
+    const alias = builder.all('section')
+    const html = '<main><section><a>link</a></section></main>'
+    const result = builder[method]('a', {
+      get text() {
+        expect(parse(html, [alias.build()]).length).toBe(2)
+        return true
+      },
+    })
+    expect(result).toBe(alias)
+    const section = parse(html, [builder.build()]).get('main')![0].get('section')[0]
+    expect(section.get('a')[0].text).toBe('link')
+  }
+})
+
 test('then can build and extend a chain alias before attaching its children', () => {
   const builder = Query.all('main')
   const alias = builder.all('section')

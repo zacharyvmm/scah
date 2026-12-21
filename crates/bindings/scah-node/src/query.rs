@@ -1,5 +1,5 @@
-use ::scah::Save;
 use ::scah::lazy::{LazyQuery, LazyQueryBuilder};
+use ::scah::{Save, SelectionKind};
 use ::scah_ffi::OwnedQuery;
 
 use std::cell::RefCell;
@@ -52,24 +52,40 @@ pub struct JsQueryBuilder {
 
 #[napi]
 impl JsQueryBuilder {
-    #[napi(ts_return_type = "QueryBuilder")]
+    #[napi(
+        ts_args_type = "selector: string, save?: Save | undefined | null",
+        ts_return_type = "QueryBuilder"
+    )]
     /// Add a child query that keeps every match of `selector` inside each
     /// match of the last selector. Returns this builder.
-    pub fn all(&self, selector: String, save: Option<JsSave>) -> &Self {
-        self.builder
-            .borrow_mut()
-            .all_mut(selector, save_or_none(save));
-        self
+    pub fn all<'env>(
+        &self,
+        this: This<'env>,
+        selector: String,
+        save: Unknown<'env>,
+    ) -> BuilderCall<'env> {
+        BuilderCall {
+            this,
+            action: BuilderAction::Add(SelectionKind::All, selector, save),
+        }
     }
 
-    #[napi(ts_return_type = "QueryBuilder")]
+    #[napi(
+        ts_args_type = "selector: string, save?: Save | undefined | null",
+        ts_return_type = "QueryBuilder"
+    )]
     /// Add a child query that keeps the first match of `selector` inside each
     /// match of the last selector. Returns this builder.
-    pub fn first(&self, selector: String, save: Option<JsSave>) -> &Self {
-        self.builder
-            .borrow_mut()
-            .first_mut(selector, save_or_none(save));
-        self
+    pub fn first<'env>(
+        &self,
+        this: This<'env>,
+        selector: String,
+        save: Unknown<'env>,
+    ) -> BuilderCall<'env> {
+        BuilderCall {
+            this,
+            action: BuilderAction::Add(SelectionKind::First, selector, save),
+        }
     }
 
     #[napi(
@@ -85,8 +101,11 @@ impl JsQueryBuilder {
         &self,
         this: This<'env>,
         callback: Function<'env, JsQueryFactory, Vec<Unknown<'env>>>,
-    ) -> ThenCall<'env> {
-        ThenCall { this, callback }
+    ) -> BuilderCall<'env> {
+        BuilderCall {
+            this,
+            action: BuilderAction::Then(callback),
+        }
     }
 
     #[napi(ts_return_type = "CompiledQuery")]
@@ -110,27 +129,44 @@ impl JsQueryBuilder {
     }
 }
 
-// napi-rs reconstructs a Box for each method receiver. Calling JavaScript
-// inside `then(&self)` would let a chained alias re-enter that wrapper while
-// `self` is borrowed. N-API converts the return value synchronously *after*
-// the method returns. Carry only JS handles across that boundary.
-pub struct ThenCall<'env> {
+// napi-rs reconstructs a Box for each method receiver. Even reading a Save
+// property can invoke JS and re-enter the same wrapper through a chain alias.
+// Return conversion runs synchronously after the method releases &self.
+// Carry only owned data and JS handles across that boundary.
+pub struct BuilderCall<'env> {
     this: This<'env>,
-    callback: Function<'env, JsQueryFactory, Vec<Unknown<'env>>>,
+    action: BuilderAction<'env>,
 }
 
-impl ToNapiValue for ThenCall<'_> {
-    unsafe fn to_napi_value(env: sys::napi_env, call: Self) -> Result<sys::napi_value> {
-        let env = Env::from_raw(env);
-        let returned = call.callback.call(JsQueryFactory { _data: true })?;
-        let children = returned
-            .iter()
-            .map(|value| copy_child(&env, value))
-            .collect::<Result<Vec<_>>>()?;
+enum BuilderAction<'env> {
+    Add(SelectionKind, String, Unknown<'env>),
+    Then(Function<'env, JsQueryFactory, Vec<Unknown<'env>>>),
+}
 
-        // Finish all JS calls and child snapshots before borrowing the receiver.
-        let receiver: &JsQueryBuilder = FromNapiValue::from_unknown(call.this.to_unknown())?;
-        receiver.builder.borrow_mut().then_mut(|_| children);
+impl ToNapiValue for BuilderCall<'_> {
+    unsafe fn to_napi_value(env: sys::napi_env, call: Self) -> Result<sys::napi_value> {
+        // Resolve the receiver only after all getters, callbacks and child
+        // snapshots have finished. A child can be the receiver itself.
+        let receiver = || <&JsQueryBuilder>::from_unknown(call.this.to_unknown());
+        match call.action {
+            BuilderAction::Add(kind, selector, options) => {
+                let save = save_or_none(Option::<JsSave>::from_unknown(options)?);
+                let mut builder = receiver()?.builder.borrow_mut();
+                match kind {
+                    SelectionKind::All => builder.all_mut(selector, save),
+                    SelectionKind::First => builder.first_mut(selector, save),
+                }
+            }
+            BuilderAction::Then(callback) => {
+                let env = Env::from_raw(env);
+                let returned = callback.call(JsQueryFactory { _data: true })?;
+                let children = returned
+                    .iter()
+                    .map(|value| copy_child(&env, value))
+                    .collect::<Result<Vec<_>>>()?;
+                receiver()?.builder.borrow_mut().then_mut(|_| children);
+            }
+        }
         Ok(call.this.raw())
     }
 }
