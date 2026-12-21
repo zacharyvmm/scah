@@ -1,7 +1,8 @@
 use crate::query::compiler::SelectorParseError;
 use crate::query::selector::{
-    self, Combinator, ElementPredicate, Lexer, LocalLogicalPredicate, MAX_SELECTOR_NESTING_DEPTH,
-    StructuralPredicate, is_css_whitespace_char, require_modeled_syntax,
+    self, Combinator, CompoundPosition, ElementPredicate, LocalLogicalPredicate,
+    MAX_SELECTOR_NESTING_DEPTH, StructuralPredicate, is_css_whitespace_char, next_step,
+    require_modeled_syntax,
 };
 use scah_html::Reader;
 
@@ -21,6 +22,17 @@ pub const fn ascii_case_insensitive_hash(value: &str) -> u64 {
         index += 1;
     }
     hash
+}
+
+/// Where a selector list is matched, which decides what `:scope` and a
+/// leading sibling combinator mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectorScope {
+    /// A root query, matched against the whole document.
+    Document,
+    /// A child query, matched only inside its parent's match, which is the
+    /// `:scope` element.
+    Nested,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -515,21 +527,16 @@ impl<'query> Transition<'query> {
         Ok(paths.into_iter().next().unwrap())
     }
 
+    /// Parses a document-level selector list into one path per alternative.
     pub fn generate_transition_paths_from_string(
         query: &'query str,
     ) -> Result<Vec<Vec<Self>>, SelectorParseError> {
-        Self::generate_transition_paths(query, false)
+        Self::compile_selector_list(query, SelectorScope::Document)
     }
 
-    pub(crate) fn generate_scoped_transition_paths_from_string(
+    pub(crate) fn compile_selector_list(
         query: &'query str,
-    ) -> Result<Vec<Vec<Self>>, SelectorParseError> {
-        Self::generate_transition_paths(query, true)
-    }
-
-    fn generate_transition_paths(
-        query: &'query str,
-        scoped: bool,
+        scope: SelectorScope,
     ) -> Result<Vec<Vec<Self>>, SelectorParseError> {
         if let Some(position) = query.bytes().position(|byte| byte == 0x0b) {
             return Err(SelectorParseError::new("illegal selector token", position));
@@ -538,41 +545,40 @@ impl<'query> Transition<'query> {
         let mut paths = Vec::with_capacity(alternatives.len());
         // Each alternative is parsed on its own, so its errors are positioned
         // relative to it until they are offset back into `query`.
-        for (offset, alternative) in alternatives {
-            if alternative.is_empty() {
+        for alternative in alternatives {
+            if alternative.text.is_empty() {
                 return Err(SelectorParseError::new(
                     "selector list has an empty alternative",
-                    offset,
+                    alternative.offset,
                 ));
             }
+            let path = Self::compile_selector(alternative.text, scope);
             paths.push(
-                require_modeled_syntax(
-                    alternative,
-                    Self::generate_single_path(alternative, scoped),
-                )
-                .map_err(|error| error.offset_by(offset))?,
+                require_modeled_syntax(alternative.text, path)
+                    .map_err(|error| error.offset_by(alternative.offset))?,
             );
         }
         Ok(paths)
     }
 
-    fn generate_single_path(
+    fn compile_selector(
         query: &'query str,
-        scoped: bool,
+        scope: SelectorScope,
     ) -> Result<Vec<Self>, SelectorParseError> {
-        if scoped {
+        let is_nested = scope == SelectorScope::Nested;
+        if is_nested {
             reject_sibling_of_scope(query, 0)?;
         }
         let reader = &mut Reader::new(query);
         let mut states = Vec::new();
         let mut first_end = 0;
-        let mut seen_selector = false;
-        while let Some((combinator, element)) = Lexer::try_next(reader, seen_selector)? {
-            states.push(Self::new(combinator, element));
-            if !seen_selector {
+        let mut position = CompoundPosition::First;
+        while let Some(step) = next_step(reader, position)? {
+            states.push(Self::new(step.combinator, step.predicate));
+            if position == CompoundPosition::First {
                 first_end = reader.get_position();
             }
-            seen_selector = true;
+            position = CompoundPosition::Later;
         }
 
         if !reader.eof() {
@@ -605,7 +611,7 @@ impl<'query> Transition<'query> {
         // element itself. `> :scope > a` requires a scope *child*, so it keeps
         // its transition, matching `QueryBuilder::scope_root`.
         let is_root_anchor = states[0].guard == Combinator::Descendant;
-        if scoped && has_scope && is_root_anchor {
+        if is_nested && has_scope && is_root_anchor {
             if !pure_scope_anchor {
                 return Err(SelectorParseError::new(
                     "compound :scope anchors are not supported",
@@ -620,7 +626,7 @@ impl<'query> Transition<'query> {
             }
             reject_sibling_of_scope(query, first_end)?;
             states.remove(0);
-        } else if (scoped || states.len() > 1) && has_scope && !pure_scope_anchor {
+        } else if (is_nested || states.len() > 1) && has_scope && !pure_scope_anchor {
             return Err(SelectorParseError::new(
                 "compound :scope anchors are not supported",
                 0,
@@ -930,7 +936,7 @@ mod tests {
         ));
         assert_eq!(states[1].predicate().name, Some("a"));
 
-        let paths = Transition::generate_scoped_transition_paths_from_string(":scope > a").unwrap();
+        let paths = Transition::compile_selector_list(":scope > a", SelectorScope::Nested).unwrap();
         assert_eq!(paths[0].len(), 1);
         assert_eq!(paths[0][0].predicate().name, Some("a"));
 
@@ -941,7 +947,7 @@ mod tests {
     #[test]
     fn explicit_child_scope_is_not_normalized_as_the_parent_anchor() {
         let paths =
-            Transition::generate_scoped_transition_paths_from_string("> :scope > a").unwrap();
+            Transition::compile_selector_list("> :scope > a", SelectorScope::Nested).unwrap();
         assert_eq!(paths[0].len(), 2);
         assert_eq!(paths[0][0].guard, Combinator::Child);
         assert!(matches!(
@@ -950,7 +956,7 @@ mod tests {
         ));
 
         let error =
-            Transition::generate_scoped_transition_paths_from_string("> :scope.foo").unwrap_err();
+            Transition::compile_selector_list("> :scope.foo", SelectorScope::Nested).unwrap_err();
         assert_eq!(error.message(), "compound :scope anchors are not supported");
     }
 
@@ -973,7 +979,7 @@ mod tests {
     fn nested_scope_requires_a_following_relative_selector() {
         for selector in [":scope", ":scope, a"] {
             let error =
-                Transition::generate_scoped_transition_paths_from_string(selector).unwrap_err();
+                Transition::compile_selector_list(selector, SelectorScope::Nested).unwrap_err();
             assert_eq!(
                 error.message(),
                 "terminal :scope selectors are not supported"
@@ -981,11 +987,11 @@ mod tests {
         }
 
         let error =
-            Transition::generate_scoped_transition_paths_from_string(":scope.foo").unwrap_err();
+            Transition::compile_selector_list(":scope.foo", SelectorScope::Nested).unwrap_err();
         assert_eq!(error.message(), "compound :scope anchors are not supported");
 
         for selector in [":scope > a", ":scope a"] {
-            let paths = Transition::generate_scoped_transition_paths_from_string(selector).unwrap();
+            let paths = Transition::compile_selector_list(selector, SelectorScope::Nested).unwrap();
             assert_eq!(paths[0].len(), 1);
             assert_eq!(paths[0][0].predicate().name, Some("a"));
         }

@@ -1,6 +1,8 @@
 use super::SelectorParseError;
 use super::query::{Query, QuerySection, QuerySectionId, TransitionId};
-use super::transition::{NESTED_NEXT_SIBLING, NESTED_SUBSEQUENT_SIBLING, Transition};
+use super::transition::{
+    NESTED_NEXT_SIBLING, NESTED_SUBSEQUENT_SIBLING, SelectorScope, Transition,
+};
 
 /// Controls which pieces of content to capture for matched elements.
 ///
@@ -271,7 +273,7 @@ impl<'query> QueryBuilder<'query> {
         let Some(root) = self.selection.first() else {
             return error;
         };
-        match Transition::generate_scoped_transition_paths_from_string(root.source) {
+        match Transition::compile_selector_list(root.source, SelectorScope::Nested) {
             Err(located) if located.message() == error.message() => located,
             _ => error,
         }
@@ -313,7 +315,7 @@ impl<'query> QueryBuilder<'query> {
     ) -> Result<(), SelectorParseError> {
         assert!(!self.selection.is_empty());
 
-        let paths = Transition::generate_scoped_transition_paths_from_string(query)?;
+        let paths = Transition::compile_selector_list(query, SelectorScope::Nested)?;
         let parent = QuerySectionId(self.selection.len() - 1);
         self.push_section(query, save, kind, Some(parent), paths);
         Ok(())
@@ -508,7 +510,7 @@ impl<'query> QueryFactory {
         query: &'query str,
         save: Save,
     ) -> Result<QueryBuilder<'query>, SelectorParseError> {
-        Query::scoped(query, save, SelectionKind::All)
+        Query::build_initial(query, save, SelectionKind::All, SelectorScope::Nested)
     }
 
     /// Create a child query that matches only the **first** occurrence.
@@ -517,7 +519,7 @@ impl<'query> QueryFactory {
         query: &'query str,
         save: Save,
     ) -> Result<QueryBuilder<'query>, SelectorParseError> {
-        Query::scoped(query, save, SelectionKind::First)
+        Query::build_initial(query, save, SelectionKind::First, SelectorScope::Nested)
     }
 }
 

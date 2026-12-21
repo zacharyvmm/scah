@@ -1,4 +1,4 @@
-use super::transition::Transition;
+use super::transition::{SelectorScope, Transition};
 use crate::{Query, QueryBuilder, QuerySectionId};
 
 use super::SelectorParseError;
@@ -158,11 +158,11 @@ impl<S: AsRef<str>> LazyQueryBuilder<S> {
                 str::from_utf8_unchecked(raw_slice)
             };
 
-            let paths = if query.parent.is_some() {
-                Transition::generate_scoped_transition_paths_from_string(source)?
-            } else {
-                Transition::generate_transition_paths_from_string(source)?
+            let scope = match query.parent {
+                Some(_) => SelectorScope::Nested,
+                None => SelectorScope::Document,
             };
+            let paths = Transition::compile_selector_list(source, scope)?;
             let section = builder.push_section(source, query.save, query.kind, query.parent, paths);
             builder.selection[section.index()].next_sibling = query.next_sibling;
         }

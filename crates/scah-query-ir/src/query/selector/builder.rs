@@ -1,6 +1,6 @@
 use super::scan::{require_modeled_syntax, scan, split_selector_list};
 use super::string_search::{AttributeCaseSensitivity, AttributeSelectionKind};
-use super::{is_css_whitespace, is_css_whitespace_char, trim_css_whitespace};
+use super::{Located, is_css_whitespace, is_css_whitespace_char, trim_css_whitespace};
 use crate::query::compiler::SelectorParseError;
 use scah_html::{Attribute, Reader, XHtmlElement};
 
@@ -385,19 +385,19 @@ impl<'query> AttributeSelection<'query> {
             if operator_requires_equal && !matches!(token, SelectionAttributeToken::Equal) {
                 // `[ns|attr]`, `[|attr]` and `[*|attr]` are valid namespaced
                 // attribute selectors rather than a malformed `|=`.
-                if !equal
-                    && kv.value.is_none()
-                    && (kv.selection_kind == AttributeSelectionKind::HyphenSeparated
-                        && matches!(token, SelectionAttributeToken::String(_))
-                        || kv.name.is_none()
-                            && kv.selection_kind == AttributeSelectionKind::Substring
-                            && matches!(
-                                token,
-                                SelectionAttributeToken::StringMatchSelector(
-                                    AttributeSelectionKind::HyphenSeparated
-                                )
-                            ))
-                {
+                let before_comparison = !equal && kv.value.is_none();
+                let is_namespace_prefix = kv.selection_kind
+                    == AttributeSelectionKind::HyphenSeparated
+                    && matches!(token, SelectionAttributeToken::String(_));
+                let is_wildcard_namespace = kv.name.is_none()
+                    && kv.selection_kind == AttributeSelectionKind::Substring
+                    && matches!(
+                        token,
+                        SelectionAttributeToken::StringMatchSelector(
+                            AttributeSelectionKind::HyphenSeparated
+                        )
+                    );
+                if before_comparison && (is_namespace_prefix || is_wildcard_namespace) {
                     return Err(SelectorParseError::unsupported(
                         "attribute namespaces are not supported",
                         reader.get_position(),
@@ -888,80 +888,13 @@ impl<'a> ElementPredicate<'a> {
                     ));
                 }
                 (_, SelectionKeyWords::FunctionalPseudo(name)) => {
-                    validate_pseudo_class_name(name, reader.get_position())?;
-                    let is_nth_child = name.eq_ignore_ascii_case("nth-child");
-                    let is_nth_of_type = name.eq_ignore_ascii_case("nth-of-type");
-                    if is_nth_child || is_nth_of_type {
-                        let (argument_start, argument) = read_balanced_function_argument(reader)?;
-                        // The argument is parsed on its own, so its errors are
-                        // offset back into the reader's source.
-                        let at_argument =
-                            |error: SelectorParseError| error.offset_by(argument_start);
-                        let ((formula_start, formula_source), filter) =
-                            split_nth_filter(argument).map_err(at_argument)?;
-                        let formula = parse_an_plus_b(formula_source)
-                            .map_err(|error| at_argument(error.offset_by(formula_start)))?;
-                        structural.push(if is_nth_child {
-                            if let Some((filter_start, filter_source)) = filter {
-                                StructuralPredicate::NthChildOf(
-                                    formula,
-                                    parse_local_selector_list(filter_source, nesting + 1).map_err(
-                                        |error| at_argument(error.offset_by(filter_start)),
-                                    )?,
-                                )
-                            } else {
-                                StructuralPredicate::NthChild(formula)
-                            }
-                        } else {
-                            if filter.is_some() {
-                                return Err(SelectorParseError::new(
-                                    "filtered nth-of-type is not supported",
-                                    reader.get_position(),
-                                ));
-                            }
-                            StructuralPredicate::NthOfType(formula)
-                        });
-                    } else {
-                        let (argument_start, argument) = read_balanced_function_argument(reader)?;
-                        let at_argument =
-                            |error: SelectorParseError| error.offset_by(argument_start);
-                        let predicate = if name.eq_ignore_ascii_case("not") {
-                            LocalLogicalPredicate::Not(
-                                parse_local_selector_list(argument, nesting + 1)
-                                    .map_err(at_argument)?,
-                            )
-                        } else if name.eq_ignore_ascii_case("is")
-                            || name.eq_ignore_ascii_case("where")
-                        {
-                            LocalLogicalPredicate::Any(
-                                parse_forgiving_local_selector_list(argument, nesting + 1)
-                                    .map_err(at_argument)?,
-                            )
-                        } else {
-                            return Err(SelectorParseError::unsupported(
-                                "unsupported pseudo-class",
-                                reader.get_position().saturating_sub(name.len() + 2),
-                            ));
-                        };
-                        logical.push(predicate);
+                    match parse_functional_pseudo(name, reader, nesting)? {
+                        PseudoClass::Structural(predicate) => structural.push(predicate),
+                        PseudoClass::Logical(predicate) => logical.push(predicate),
                     }
                 }
                 (_, SelectionKeyWords::SimplePseudo(name)) => {
-                    validate_pseudo_class_name(name, reader.get_position())?;
-                    structural.push(if name.eq_ignore_ascii_case("first-child") {
-                        StructuralPredicate::FirstChild
-                    } else if name.eq_ignore_ascii_case("first-of-type") {
-                        StructuralPredicate::FirstOfType
-                    } else if name.eq_ignore_ascii_case("root") {
-                        StructuralPredicate::Root
-                    } else if name.eq_ignore_ascii_case("scope") {
-                        StructuralPredicate::Scope
-                    } else {
-                        return Err(SelectorParseError::unsupported(
-                            "unsupported pseudo-class",
-                            reader.get_position().saturating_sub(name.len() + 1),
-                        ));
-                    });
+                    structural.push(parse_simple_pseudo(name, reader.get_position())?);
                 }
                 (_, SelectionKeyWords::String(name)) => {
                     return Err(SelectorParseError::new(
@@ -1016,21 +949,106 @@ impl<'a> ElementPredicate<'a> {
     }
 }
 
+enum PseudoClass<'a> {
+    Structural(StructuralPredicate<'a>),
+    Logical(LocalLogicalPredicate<'a>),
+}
+
+/// Parses a functional pseudo-class whose `name(` the reader just consumed,
+/// leaving the reader after its closing `)`.
+fn parse_functional_pseudo<'a>(
+    name: &str,
+    reader: &mut Reader<'a>,
+    nesting: usize,
+) -> Result<PseudoClass<'a>, SelectorParseError> {
+    validate_pseudo_class_name(name, reader.get_position())?;
+    let argument = read_balanced_function_argument(reader)?;
+    // The argument is parsed on its own, so its errors are offset back into
+    // the reader's source.
+    let at_argument = |error: SelectorParseError| error.offset_by(argument.offset);
+
+    let is_nth_child = name.eq_ignore_ascii_case("nth-child");
+    let is_nth_of_type = name.eq_ignore_ascii_case("nth-of-type");
+    if is_nth_child || is_nth_of_type {
+        let nth = split_nth_filter(argument.text).map_err(at_argument)?;
+        let formula = parse_an_plus_b(nth.formula.text)
+            .map_err(|error| at_argument(error.offset_by(nth.formula.offset)))?;
+        let predicate = match nth.filter {
+            None if is_nth_child => StructuralPredicate::NthChild(formula),
+            None => StructuralPredicate::NthOfType(formula),
+            Some(filter) if is_nth_child => {
+                let selectors =
+                    parse_local_selector_list(filter.text, ListRecovery::Strict, nesting + 1)
+                        .map_err(|error| at_argument(error.offset_by(filter.offset)))?;
+                StructuralPredicate::NthChildOf(formula, selectors)
+            }
+            Some(_) => {
+                return Err(SelectorParseError::new(
+                    "filtered nth-of-type is not supported",
+                    reader.get_position(),
+                ));
+            }
+        };
+        return Ok(PseudoClass::Structural(predicate));
+    }
+
+    if name.eq_ignore_ascii_case("not") {
+        let selectors = parse_local_selector_list(argument.text, ListRecovery::Strict, nesting + 1)
+            .map_err(at_argument)?;
+        return Ok(PseudoClass::Logical(LocalLogicalPredicate::Not(selectors)));
+    }
+    if name.eq_ignore_ascii_case("is") || name.eq_ignore_ascii_case("where") {
+        let selectors =
+            parse_local_selector_list(argument.text, ListRecovery::Forgiving, nesting + 1)
+                .map_err(at_argument)?;
+        return Ok(PseudoClass::Logical(LocalLogicalPredicate::Any(selectors)));
+    }
+    Err(SelectorParseError::unsupported(
+        "unsupported pseudo-class",
+        reader.get_position().saturating_sub(name.len() + 2),
+    ))
+}
+
+/// Parses a pseudo-class without arguments whose name ends at `position`.
+fn parse_simple_pseudo<'a>(
+    name: &str,
+    position: usize,
+) -> Result<StructuralPredicate<'a>, SelectorParseError> {
+    validate_pseudo_class_name(name, position)?;
+    if name.eq_ignore_ascii_case("first-child") {
+        Ok(StructuralPredicate::FirstChild)
+    } else if name.eq_ignore_ascii_case("first-of-type") {
+        Ok(StructuralPredicate::FirstOfType)
+    } else if name.eq_ignore_ascii_case("root") {
+        Ok(StructuralPredicate::Root)
+    } else if name.eq_ignore_ascii_case("scope") {
+        Ok(StructuralPredicate::Scope)
+    } else {
+        Err(SelectorParseError::unsupported(
+            "unsupported pseudo-class",
+            position.saturating_sub(name.len() + 1),
+        ))
+    }
+}
+
 /// Reads the argument of a functional pseudo-class whose `(` was consumed,
-/// leaving the reader after the matching `)`. Returns the argument with its
-/// position in the reader's source.
+/// leaving the reader after the matching `)`. The argument is located in the
+/// reader's source.
 fn read_balanced_function_argument<'query>(
     reader: &mut Reader<'query>,
-) -> Result<(usize, &'query str), SelectorParseError> {
+) -> Result<Located<'query>, SelectorParseError> {
     let start = reader.get_position();
     let rest = reader.slice(start..reader.source().len());
-    let (end, summary) = scan(rest, |_, byte| byte == b')');
-    match end {
+    let scanned = scan(rest, |_, byte| byte == b')');
+    match scanned.stopped_at {
         Some(end) => {
             reader.advance_to(start + end + 1);
-            Ok((start, &rest[..end]))
+            Ok(Located {
+                offset: start,
+                text: &rest[..end],
+            })
         }
-        None if summary.unclosed_quote => Err(SelectorParseError::new(
+        None if scanned.summary.unclosed_quote => Err(SelectorParseError::new(
             "pseudo-class has an unclosed quoted value",
             reader.source().len(),
         )),
@@ -1041,34 +1059,28 @@ fn read_balanced_function_argument<'query>(
     }
 }
 
+/// What a pseudo-class selector list does with an invalid alternative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListRecovery {
+    /// Rejects the whole selector, as `:not()` and `An+B of S` do.
+    Strict,
+    /// Discards the alternative, as `:is()` and `:where()` do. Valid
+    /// alternatives that scah cannot evaluate (combinators, structural or
+    /// unknown pseudo-classes, escaped identifiers or attribute values) and an
+    /// exhausted nesting budget still reject the whole selector rather than
+    /// silently narrowing it. The recovery fails closed: an alternative
+    /// containing syntax the tokenizer does not model (escapes, comments, the
+    /// nesting selector, NUL, a namespace `|` at any depth) is never
+    /// discarded, see [`require_modeled_syntax`].
+    Forgiving,
+}
+
 /// Parses the selector list argument of a pseudo-class. Error positions are
 /// relative to `source`, like every parse of a substring; the caller offsets
 /// them into the selector.
 fn parse_local_selector_list<'query>(
     source: &'query str,
-    nesting: usize,
-) -> Result<LocalSelectorList<'query>, SelectorParseError> {
-    parse_local_selector_list_parts(source, false, nesting)
-}
-
-/// Parses an `:is()` / `:where()` list, discarding alternatives that are
-/// invalid CSS. Valid alternatives that scah cannot evaluate (combinators,
-/// structural or unknown pseudo-classes, escaped identifiers or attribute
-/// values) and an exhausted nesting budget reject the whole selector rather
-/// than silently narrowing it. The recovery fails closed: an alternative
-/// containing syntax the tokenizer does not model (escapes, comments, the
-/// nesting selector, NUL, a namespace `|` at any depth) is never discarded,
-/// see [`require_modeled_syntax`].
-fn parse_forgiving_local_selector_list<'query>(
-    source: &'query str,
-    nesting: usize,
-) -> Result<LocalSelectorList<'query>, SelectorParseError> {
-    parse_local_selector_list_parts(source, true, nesting)
-}
-
-fn parse_local_selector_list_parts<'query>(
-    source: &'query str,
-    forgiving: bool,
+    recovery: ListRecovery,
     nesting: usize,
 ) -> Result<LocalSelectorList<'query>, SelectorParseError> {
     if nesting > MAX_SELECTOR_NESTING_DEPTH {
@@ -1076,12 +1088,12 @@ fn parse_local_selector_list_parts<'query>(
     }
     let parts = split_selector_list(source);
     let mut selectors = Vec::with_capacity(parts.len());
-    for (offset, part) in parts {
-        let result = require_modeled_syntax(part, parse_local_selector(part, nesting))
-            .map_err(|error| error.offset_by(offset));
+    for part in parts {
+        let result = require_modeled_syntax(part.text, parse_local_selector(part.text, nesting))
+            .map_err(|error| error.offset_by(part.offset));
         match result {
             Ok(selector) => selectors.push(selector),
-            Err(error) if forgiving && !error.is_fatal() => {}
+            Err(error) if recovery == ListRecovery::Forgiving && !error.is_fatal() => {}
             Err(error) => return Err(error),
         }
     }
@@ -1177,9 +1189,12 @@ fn parse_an_plus_b_integer(source: &str) -> Result<Option<i32>, SelectorParseErr
 }
 
 /// The `An+B` formula of an `:nth-child()` argument and its optional `of S`
-/// filter, each trimmed of CSS whitespace and paired with its position in the
-/// argument.
-type NthArgument<'a> = ((usize, &'a str), Option<(usize, &'a str)>);
+/// filter, each trimmed of CSS whitespace and located in the argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NthArgument<'a> {
+    formula: Located<'a>,
+    filter: Option<Located<'a>>,
+}
 
 /// Splits an `:nth-child()` argument into its formula and its optional
 /// `of S` filter.
@@ -1195,22 +1210,32 @@ fn split_nth_filter(source: &str) -> Result<NthArgument<'_>, SelectorParseError>
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"of"))
             && ends_identifier(rest_bytes.get(2).copied())
     };
-    let (Some(index), _) = scan(source, starts_filter) else {
-        return Ok((trim_css_whitespace(source), None));
+    let Some(index) = scan(source, starts_filter).stopped_at else {
+        return Ok(NthArgument {
+            formula: trim_css_whitespace(source),
+            filter: None,
+        });
     };
     let of_start = source.len()
         - source[index..]
             .trim_start_matches(is_css_whitespace_char)
             .len();
+    let filter_start = of_start + 2;
     let formula = trim_css_whitespace(&source[..index]);
-    let (filter_offset, filter) = trim_css_whitespace(&source[of_start + 2..]);
-    if formula.1.is_empty() || filter.is_empty() {
+    let filter = trim_css_whitespace(&source[filter_start..]);
+    if formula.text.is_empty() || filter.text.is_empty() {
         return Err(SelectorParseError::new(
             "invalid filtered An+B formula",
             index,
         ));
     }
-    Ok((formula, Some((of_start + 2 + filter_offset, filter))))
+    Ok(NthArgument {
+        formula,
+        filter: Some(Located {
+            offset: filter_start + filter.offset,
+            text: filter.text,
+        }),
+    })
 }
 
 /// Whether an identifier token ends before `next`, as the CSS tokenizer
