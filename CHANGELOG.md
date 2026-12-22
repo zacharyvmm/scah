@@ -6,6 +6,14 @@ Rust crates and the Python, npm, .NET, and Java packages together.
 
 ## [Unreleased]
 
+### Fixed
+
+- The cross-library benchmarks compare equal work: every library now reads the
+  attribute, text, and inner HTML it can, selectolax also runs on its Lexbor
+  backend, and libraries that miss links in the WHATWG specification are left
+  out of that column. The specification is pinned by hash. The published tables
+  still come from October 2026 and list where those runs differed.
+
 ## [0.2.0] - 2026-12-21
 
 Python and JavaScript code keeps working, except that a query without matches

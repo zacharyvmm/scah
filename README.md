@@ -29,9 +29,10 @@ for link in store.get("a[href]"):
 
 - **Fast.** Finding every link in the 15 MB WHATWG HTML specification takes
   scah about 1.3× less time than lol_html and 7× less than scraper in Rust,
-  4× less than selectolax and 50× less than BeautifulSoup in Python, 8× less
-  than linkedom and 13× less than cheerio in JavaScript, 3.5× less than jsoup
-  in Java, and 15× less than AngleSharp in .NET. See [Benchmarks](#benchmarks).
+  4× less than selectolax (Modest backend) and 50× less than BeautifulSoup in
+  Python, 8× less than linkedom and 13× less than cheerio in JavaScript, 3.5×
+  less than jsoup in Java, and 15× less than AngleSharp in .NET. See
+  [Benchmarks](#benchmarks).
 - **Only what you ask for.** Each query says what to keep: attributes, inner
   HTML, source text, or normalized text. Nothing else is stored.
 - **Structured results.** Nest queries with `.then()` to extract records,
@@ -299,10 +300,13 @@ scah is built for extraction. Reach for a different tool if you need to:
 | lol_html | 25.6 ms (1.31×) | 8.08 ms (2.06×) | 2.63 µs (1.22×) | 2.20 ms (1.50×) | 623 ns (0.70×) |
 | tl | 33.5 ms (1.72×) | 9.23 ms (2.36×) | 2.49 ms (1,158×) | 3.19 ms (2.17×) | 1.75 ms (1,974×) |
 | lexbor | 60.6 ms (3.11×) | 9.84 ms (2.51×) | 5.72 ms (2,655×) | 4.69 ms (3.19×) | 3.41 ms (3,841×) |
-| scraper | 136 ms (7.00×) | 20.8 ms (5.32×) | 13.1 ms (6,092×) | 13.4 ms (9.13×) | 11.8 ms (13,249×) |
+| scraper | 136 ms (7.00×) | 20.8 ms (5.32×) | 13.1 ms (6,092×)† | 13.4 ms (9.13×) | 11.8 ms (13,249×) |
 | lxml | 319 ms (16.4×) | 57.5 ms (14.7×) | 41.4 ms (19,208×) | 23.3 ms (15.8×) | 16.7 ms (18,834×) |
 
-Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-29; raw data and run details in [`benches/results/rust`](https://github.com/zacharyvmm/scah/tree/main/benches/results/rust).
+Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. † Standard deviation above 10% of the mean within the run. Measured 2026-10-29 on Apple M5, rustc 1.95.0 (59807616e 2026-04-14) (Homebrew); data and run details in [`benches/results/rust`](https://github.com/zacharyvmm/scah/tree/main/benches/results/rust).
+
+- In this run lol_html read only the `href` of each link, and only the attribute and child text of each product; the other libraries also read the text and inner HTML.
+- This run did not record which copy of the specification it parsed, or its individual timings.
 <!-- /benchmarks:rust -->
 
 ### Python
@@ -310,14 +314,20 @@ Mean time per parse and query; lower is better. Multipliers are relative to scah
 <!-- benchmarks:python -->
 | Library | WHATWG spec | Nested (all) | Flat (all) | Flat (first) |
 | :--- | ---: | ---: | ---: | ---: |
-| **Scah** | **43.3 ms** | **10.5 ms** | **3.18 ms** | **8.28 µs** |
-| Selectolax | 183 ms (4.23×) | 70.5 ms (6.71×) | 7.66 ms (2.41×) | 3.13 ms (379×) |
+| **Scah** | **43.3 ms** | **10.5 ms** | **3.18 ms†** | **8.28 µs†** |
+| Selectolax | 183 ms (4.23×)† | 70.5 ms (6.71×)† | 7.66 ms (2.41×) | 3.13 ms (379×) |
 | lxml | 341 ms (7.87×) | 312 ms (29.6×) | 21.4 ms (6.72×) | 6.34 ms (765×) |
 | Parsel | 631 ms (14.6×) | 260 ms (24.8×) | 68.4 ms (21.5×) | 10.3 ms (1,249×) |
 | Gazpacho | 1.53 s (35.3×) | — | 119 ms (37.3×) | 60.9 ms (7,361×) |
 | BS4 (lxml) | 2.18 s (50.3×) | 818 ms (77.8×) | 100 ms (31.5×) | 80.0 ms (9,662×) |
 
-Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-29; raw data and run details in [`benches/results/python`](https://github.com/zacharyvmm/scah/tree/main/benches/results/python).
+Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. † Standard deviation above 10% of the mean within the run. Measured 2026-10-29 on Apple M5, CPython 3.12.13; data and run details in [`benches/results/python`](https://github.com/zacharyvmm/scah/tree/main/benches/results/python).
+
+- No Nested (all) time for Gazpacho: finds elements by tag name only.
+- Selectolax ran on its older Modest backend; its documentation prefers Lexbor, which is faster.
+- In this run lxml recompiled its selectors for every product in Nested (all), and Gazpacho collected every match in Flat (first).
+- The Python inputs in this run had different markup from the other suites, and Nested (all) read only the text.
+- This run did not record which copy of the specification it parsed, or its individual timings.
 <!-- /benchmarks:python -->
 
 ### JavaScript (Bun)
@@ -325,14 +335,21 @@ Mean time per parse and query; lower is better. Multipliers are relative to scah
 <!-- benchmarks:node -->
 | Library | WHATWG spec | Nested (all) | Flat (all) | Flat (first) |
 | :--- | ---: | ---: | ---: | ---: |
-| **scah** | **50.0 ms** | **24.4 ms** | **5.28 ms** | **63.5 µs** |
-| linkedom | 407 ms (8.14×) | 44.8 ms (1.83×) | 37.0 ms (7.00×) | 88.1 ms (1,388×) |
-| cheerio | 659 ms (13.2×) | 89.7 ms (3.67×) | 31.9 ms (6.03×) | 27.0 ms (425×) |
-| node-html-parser | 691 ms (13.8×) | 118 ms (4.84×) | 157 ms (29.8×) | 27.7 ms (436×) |
-| jsdom | — | 288 ms (11.8×) | 337 ms (63.8×) | 311 ms (4,901×) |
-| happy-dom | — | — | 132 ms (24.9×) | 115 ms (1,811×) |
+| **scah** | **50.0 ms** | **24.4 ms** | **5.28 ms†** | **63.5 µs†** |
+| linkedom | 407 ms (8.14×)† | 44.8 ms (1.83×)† | 37.0 ms (7.00×) | 88.1 ms (1,388×)† |
+| cheerio | 659 ms (13.2×)† | 89.7 ms (3.67×) | 31.9 ms (6.03×)† | 27.0 ms (425×)† |
+| node-html-parser | — | 118 ms (4.84×)† | 157 ms (29.8×) | 27.7 ms (436×) |
+| jsdom | — | 288 ms (11.8×) | 337 ms (63.8×)† | 311 ms (4,901×)† |
+| happy-dom | — | — | 132 ms (24.9×)† | 115 ms (1,811×)† |
 
-Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-29; raw data and run details in [`benches/results/node`](https://github.com/zacharyvmm/scah/tree/main/benches/results/node).
+Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. † Standard deviation above 10% of the mean within the run. Measured 2026-10-29 on Apple M5, bun 1.3.14; data and run details in [`benches/results/node`](https://github.com/zacharyvmm/scah/tree/main/benches/results/node).
+
+- No WHATWG spec time for jsdom: repeated parses use more than 9 GB of memory.
+- No WHATWG spec time for happy-dom: each window keeps about 2 GB until a teardown of about 30 seconds.
+- No WHATWG spec time for node-html-parser: finds only 63,605 of the 66,853 links.
+- No Nested (all) time for happy-dom: its querySelectorAll throws on Bun.
+- In this run linkedom, node-html-parser, and jsdom did not read the inner HTML in Nested (all); scah and cheerio did.
+- This run did not record which copy of the specification it parsed, or its individual timings.
 <!-- /benchmarks:node -->
 
 ### Java
@@ -345,10 +362,13 @@ Mean time per parse and query; lower is better. Multipliers are relative to scah
 | jsoup | 252 ms (3.54×) | 55.6 ms (2.18×) | 22.0 ms (3.26×) | 16.5 ms (216×) |
 | jsoup (StreamParser) | 308 ms (4.34×) | 58.2 ms (2.28×) | 28.7 ms (4.25×) | 5.24 µs (0.07×) |
 | Jericho | 383 ms (5.40×) | 75.6 ms (2.96×) | 22.7 ms (3.37×) | 2.91 µs (0.04×) |
-| HtmlCleaner | 1.36 s (19.1×) | 225 ms (8.80×) | 98.3 ms (14.6×) | 66.2 ms (870×) |
 | Jodd Jerry | 1.63 s (22.9×) | 70.2 ms (2.75×) | 45.8 ms (6.78×) | 44.9 ms (590×) |
+| HtmlCleaner | — | 225 ms (8.80×) | 98.3 ms (14.6×) | 66.2 ms (870×) |
 
-Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-31; raw data and run details in [`benches/results/java`](https://github.com/zacharyvmm/scah/tree/main/benches/results/java).
+Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-31 on Intel(R) Core(TM) i7-1065G7 CPU @ 1.30GHz, Java 25.0.5 (OpenJDK 64-Bit Server VM); data and run details in [`benches/results/java`](https://github.com/zacharyvmm/scah/tree/main/benches/results/java).
+
+- No WHATWG spec time for HtmlCleaner: finds only 4,033 of the 66,853 links.
+- This run did not record which copy of the specification it parsed, or its individual timings.
 <!-- /benchmarks:java -->
 
 ### C#
@@ -361,12 +381,15 @@ Mean time per parse and query; lower is better. Multipliers are relative to scah
 | HtmlAgilityPack | 1.62 s (25.5×) | 325 ms (16.1×) | 132 ms (25.5×) | 96.9 ms (1,710×) |
 | HtmlAgilityPack + Fizzler | 1.68 s (26.4×) | 263 ms (13.0×) | 135 ms (26.2×) | 97.2 ms (1,717×) |
 
-Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-31; raw data and run details in [`benches/results/csharp`](https://github.com/zacharyvmm/scah/tree/main/benches/results/csharp).
+Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-31 on Intel(R) Core(TM) i7-1065G7 CPU @ 1.30GHz, .NET 10.0.14; data and run details in [`benches/results/csharp`](https://github.com/zacharyvmm/scah/tree/main/benches/results/csharp).
+
+- This run did not record which copy of the specification it parsed, or its individual timings.
 <!-- /benchmarks:csharp -->
 
 Each column is one scenario: every link in the WHATWG HTML specification;
 nested `.then()` queries; and every match, or only the first, in a flat
-document. See [`benches/`](https://github.com/zacharyvmm/scah/blob/main/benches/README.md)
+document. The first-match columns compare stopping early with parsing the whole
+document, so those multipliers grow with its length. See [`benches/`](https://github.com/zacharyvmm/scah/blob/main/benches/README.md)
 for what each scenario measures and how to reproduce these numbers.
 
 ## Documentation

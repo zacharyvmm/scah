@@ -1,162 +1,171 @@
-import os
-import re
-from io import BytesIO
+"""One way per library to parse a document and read what it selects.
 
-from html.parser import HTMLParser
-from bs4 import BeautifulSoup
+`all` and `first` read the `href`, the inner HTML, and the text of each link. `nested` reads
+the inner HTML and the text of every product card and its title, rating, and description.
+"""
+
+from html import escape
+
 import lxml.html
-from selectolax.parser import HTMLParser as SelectolaxParser
-from parsel import Selector
+from bs4 import BeautifulSoup
 from gazpacho import Soup as GazpachoSoup
+from lxml.cssselect import CSSSelector
+from parsel import Selector
+from selectolax.lexbor import LexborHTMLParser
+from selectolax.parser import HTMLParser as ModestHTMLParser
+
 import scah
 
-def _consume_bs4(elements):
-    out = []
-    for element in elements:
-        out.append((
-            dict(element.attrs),
-            element.decode_contents(),
-            element.get_text(),
-        ))
-    return out
+CHILDREN = ("h1", ".rating", ".description")
 
-def _consume_lxml(elements):
-    out = []
-    for element in elements:
-        out.append((
-            dict(element.attrib),
-            element.text_content(),
-            lxml.html.tostring(element, encoding="unicode"),
-        ))
-    return out
 
-def _consume_selectolax(elements):
-    out = []
-    for element in elements:
-        out.append((
-            dict(element.attributes),
-            element.html,
-            element.text(),
-        ))
-    return out
+class Scah:
+    @staticmethod
+    def read(element):
+        return element.inner_html, element.text
 
-def _consume_parsel(elements):
-    out = []
-    for element in elements:
-        out.append((
-            element.attrib,
-            element.get(),
-            element.xpath("string()").get(),
-        ))
-    return out
+    def read_link(self, element):
+        return element.get_attribute("href"), *self.read(element)
 
-def _consume_gazpacho(elements):
-    out = []
-    for element in elements:
-        out.append((
-            dict(element.attrs),
-            str(element),
-            element.text,
-        ))
-    return out
+    def all(self, html, tag):
+        store = scah.parse(html, [scah.Query.all(tag, scah.Save.all()).build()])
+        return [self.read_link(element) for element in store.get(tag)]
 
-def _consume_scah(elements):
-    out = []
-    for element in elements:
-        out.append((
-            element.attributes,
-            element.inner_html,
-            element.text,
-        ))
-    return out
+    def first(self, html, tag):
+        store = scah.parse(html, [scah.Query.first(tag, scah.Save.all()).build()])
+        return [self.read_link(element) for element in store.get(tag)]
 
-def parse_bs4_htmlparser(html:str, query:str):
-    soup = BeautifulSoup(html, "html.parser")
-    return _consume_bs4(soup.find_all(query))
+    def nested(self, html):
+        children = [f"> {child}" for child in CHILDREN]
+        query = (
+            scah.Query.all(".product", scah.Save.all())
+            .then(lambda product: [product.first(child, scah.Save.all()) for child in children])
+            .build()
+        )
+        return [
+            (self.read(product), *(self.read(product.get(child)[0]) for child in children))
+            for product in scah.parse(html, [query]).get(".product")
+        ]
 
-def parse_bs4_htmlparser_first(html:str, query:str):
-    soup = BeautifulSoup(html, "html.parser")
-    element = soup.find(query)
-    return [element] if element is not None else []
 
-def parse_bs4_lxml(html:str, query:str):
-    soup = BeautifulSoup(html, "lxml")
-    return _consume_bs4(soup.find_all(query))
+class BS4:
+    @staticmethod
+    def read(element):
+        return element.decode_contents(), element.get_text()
 
-def parse_bs4_lxml_first(html:str, query:str):
-    soup = BeautifulSoup(html, "lxml")
-    element = soup.find(query)
-    return [element] if element is not None else []
+    def read_link(self, element):
+        return element.get("href"), *self.read(element)
 
-def parse_lxml(html:str, query:str):
-    tree = lxml.html.fromstring(html)
-    return _consume_lxml(tree.cssselect(query))
+    def all(self, html, tag):
+        return [self.read_link(element) for element in BeautifulSoup(html, "lxml").find_all(tag)]
 
-def parse_lxml_first(html:str, query:str):
-    tree = lxml.html.fromstring(html)
-    elements = tree.cssselect(query)
-    return elements[:1]
+    def first(self, html, tag):
+        return [self.read_link(BeautifulSoup(html, "lxml").find(tag))]
 
-def parse_selectolax(html:str, query:str):
-    tree = SelectolaxParser(html)
-    return _consume_selectolax(tree.css(query))
+    def nested(self, html):
+        return [
+            (self.read(product), *(self.read(product.select_one(child)) for child in CHILDREN))
+            for product in BeautifulSoup(html, "lxml").select(".product")
+        ]
 
-def parse_selectolax_first(html:str, query:str):
-    tree = SelectolaxParser(html)
-    element = tree.css_first(query)
-    return [element] if element is not None else []
 
-def parse_parsel(html:str, query:str):
-    selector = Selector(text=html)
-    return _consume_parsel(selector.css(query))
+class Lxml:
+    @staticmethod
+    def read(element):
+        # lxml only serializes whole elements, so inner HTML is the text plus each child.
+        children = (lxml.html.tostring(child, encoding="unicode") for child in element)
+        inner_html = escape(element.text or "", quote=False) + "".join(children)
+        return inner_html, element.text_content()
 
-def parse_parsel_first(html:str, query:str):
-    selector = Selector(text=html)
-    element = selector.css(query).get()
-    return [element] if element is not None else []
+    def read_link(self, element):
+        return element.get("href"), *self.read(element)
 
-def parse_gazpacho(html:str, query:str):
-    soup = GazpachoSoup(html)
-    return _consume_gazpacho(soup.find(query, mode='all'))
+    def all(self, html, tag):
+        return [self.read_link(element) for element in lxml.html.fromstring(html).cssselect(tag)]
 
-def parse_gazpacho_first(html:str, query:str):
-    soup = GazpachoSoup(html)
-    element = soup.find(query)
-    return [element] if element is not None else []
+    def first(self, html, tag):
+        return [self.read_link(lxml.html.fromstring(html).cssselect(tag)[0])]
 
-def parse_scah(html: str, query:str):
-    q = scah.Query.all(query, scah.Save.all()).build()
-    store = scah.parse(html, [q])
-    return _consume_scah(store.get(query))
+    def nested(self, html):
+        # `element.cssselect()` translates its selector on every call, which would take
+        # most of the time here, so compile each selector once per document.
+        select_products = CSSSelector(".product")
+        select_children = [CSSSelector(child) for child in CHILDREN]
+        return [
+            (self.read(product), *(self.read(select(product)[0]) for select in select_children))
+            for product in select_products(lxml.html.fromstring(html))
+        ]
 
-def parse_scah_first(html: str, query:str):
-    q = scah.Query.first(query, scah.Save.all()).build()
-    store = scah.parse(html, [q])
-    return store.get(query)
 
-ALL_PARSERS = {
-    "Scah": parse_scah,
-    # "BS4 (html.parser)": parse_bs4_htmlparser,
-    "lxml": parse_lxml,
-    "BS4 (lxml)": parse_bs4_lxml,
-    "Selectolax": parse_selectolax,
-    "Parsel": parse_parsel,
-    "Gazpacho": parse_gazpacho,
+class Selectolax:
+    def __init__(self, parser):
+        self.parser = parser
+
+    def read(self, element):
+        # The Modest backend has no inner HTML, so it reads the outer HTML.
+        html = element.inner_html if self.parser is LexborHTMLParser else element.html
+        return html, element.text()
+
+    def read_link(self, element):
+        return element.attributes.get("href"), *self.read(element)
+
+    def all(self, html, tag):
+        return [self.read_link(element) for element in self.parser(html).css(tag)]
+
+    def first(self, html, tag):
+        return [self.read_link(self.parser(html).css_first(tag))]
+
+    def nested(self, html):
+        return [
+            (self.read(product), *(self.read(product.css_first(child)) for child in CHILDREN))
+            for product in self.parser(html).css(".product")
+        ]
+
+
+class Parsel:
+    @staticmethod
+    def read(element):
+        inner_html = "".join(element.xpath("node()").getall())
+        return inner_html, element.xpath("string()").get()
+
+    def read_link(self, element):
+        return element.attrib.get("href"), *self.read(element)
+
+    def all(self, html, tag):
+        return [self.read_link(element) for element in Selector(text=html).css(tag)]
+
+    def first(self, html, tag):
+        return [self.read_link(Selector(text=html).css(tag)[0])]
+
+    def nested(self, html):
+        return [
+            (self.read(product), *(self.read(product.css(child)[0]) for child in CHILDREN))
+            for product in Selector(text=html).css(".product")
+        ]
+
+
+class Gazpacho:
+    """Finds elements by tag name only, so it has no nested scenario."""
+
+    @staticmethod
+    def read_link(element):
+        # gazpacho has no inner HTML either, and its `text` skips text inside children.
+        return element.attrs.get("href"), element.html, element.text
+
+    def all(self, html, tag):
+        return [self.read_link(element) for element in GazpachoSoup(html).find(tag, mode="all")]
+
+    def first(self, html, tag):
+        return [self.read_link(GazpachoSoup(html).find(tag, mode="first"))]
+
+
+SCRAPERS = {
+    "Scah": Scah(),
+    "lxml": Lxml(),
+    "BS4 (lxml)": BS4(),
+    "Selectolax (Lexbor)": Selectolax(LexborHTMLParser),
+    "Selectolax (Modest)": Selectolax(ModestHTMLParser),
+    "Parsel": Parsel(),
+    "Gazpacho": Gazpacho(),
 }
-
-FIRST_PARSERS = {
-    "Scah": parse_scah_first,
-    # "BS4 (html.parser)": parse_bs4_htmlparser_first,
-    "lxml": parse_lxml_first,
-    "BS4 (lxml)": parse_bs4_lxml_first,
-    "Selectolax": parse_selectolax_first,
-    "Parsel": parse_parsel_first,
-    "Gazpacho": parse_gazpacho_first,
-}
-
-def get_available_parsers(mode: str = "all"):
-    if mode == "all":
-        return ALL_PARSERS
-    if mode == "first":
-        return FIRST_PARSERS
-    raise ValueError(f"Unknown parser mode: {mode}")
+NESTED_SCRAPERS = {name: scraper for name, scraper in SCRAPERS.items() if hasattr(scraper, "nested")}

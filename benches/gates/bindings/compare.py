@@ -2,11 +2,13 @@
 
 Each round writes `<language>-<build>-<round>.json`, mapping a workload to its
 fastest time in nanoseconds. A workload fails when the median of its
-per-round candidate/base ratios exceeds the limit.
+per-round candidate/base ratios exceeds the limit. Missing, extra, or invalid timings
+are an error: a NaN ratio would otherwise compare as within the limit.
 """
 
 import argparse
 import json
+import math
 import pathlib
 import statistics
 import sys
@@ -15,7 +17,10 @@ import sys
 def load(directory, language, build, round_number):
     path = directory / f"{language}-{build}-{round_number}.json"
     with path.open(encoding="utf-8") as handle:
-        return json.load(handle)
+        timings = json.load(handle)
+    if not timings or not all(math.isfinite(t) and t > 0 for t in timings.values()):
+        raise SystemExit(f"invalid timings in {path}")
+    return timings
 
 
 def main():
@@ -31,6 +36,9 @@ def main():
         rounds = range(1, args.rounds + 1)
         base = [load(args.directory, language, "base", r) for r in rounds]
         candidate = [load(args.directory, language, "candidate", r) for r in rounds]
+
+        if any(run.keys() != base[0].keys() for run in (*base, *candidate)):
+            raise SystemExit(f"{language} rounds ran different workloads")
 
         print(f"\n{language} (limit {args.limit:.2f}x)")
         print(f"{'workload':<20} {'base':>12} {'candidate':>12} {'ratio':>7}")

@@ -10,8 +10,8 @@ scah pulls the elements you select out of an HTML document in a single
 forward pass. You write CSS selectors; scah streams the document through a
 Rust parser once and keeps only the matches. There is no tree to build, so it
 is fast on large pages: finding every link in the 15 MB WHATWG HTML
-specification is about 4× faster than selectolax and 50× faster than
-BeautifulSoup.
+specification is about 4× faster than selectolax (Modest backend) and 50×
+faster than BeautifulSoup.
 
 Results can also leave as a zero-copy Apache Arrow table, and
 `scah.polars.parse` scrapes a whole column of HTML pages inside polars.
@@ -260,14 +260,20 @@ Python HTML libraries.
 <!-- benchmarks:python -->
 | Library | WHATWG spec | Nested (all) | Flat (all) | Flat (first) |
 | :--- | ---: | ---: | ---: | ---: |
-| **Scah** | **43.3 ms** | **10.5 ms** | **3.18 ms** | **8.28 µs** |
-| Selectolax | 183 ms (4.23×) | 70.5 ms (6.71×) | 7.66 ms (2.41×) | 3.13 ms (379×) |
+| **Scah** | **43.3 ms** | **10.5 ms** | **3.18 ms†** | **8.28 µs†** |
+| Selectolax | 183 ms (4.23×)† | 70.5 ms (6.71×)† | 7.66 ms (2.41×) | 3.13 ms (379×) |
 | lxml | 341 ms (7.87×) | 312 ms (29.6×) | 21.4 ms (6.72×) | 6.34 ms (765×) |
 | Parsel | 631 ms (14.6×) | 260 ms (24.8×) | 68.4 ms (21.5×) | 10.3 ms (1,249×) |
 | Gazpacho | 1.53 s (35.3×) | — | 119 ms (37.3×) | 60.9 ms (7,361×) |
 | BS4 (lxml) | 2.18 s (50.3×) | 818 ms (77.8×) | 100 ms (31.5×) | 80.0 ms (9,662×) |
 
-Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-29; raw data and run details in [`benches/results/python`](https://github.com/zacharyvmm/scah/tree/main/benches/results/python).
+Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. † Standard deviation above 10% of the mean within the run. Measured 2026-10-29 on Apple M5, CPython 3.12.13; data and run details in [`benches/results/python`](https://github.com/zacharyvmm/scah/tree/main/benches/results/python).
+
+- No Nested (all) time for Gazpacho: finds elements by tag name only.
+- Selectolax ran on its older Modest backend; its documentation prefers Lexbor, which is faster.
+- In this run lxml recompiled its selectors for every product in Nested (all), and Gazpacho collected every match in Flat (first).
+- The Python inputs in this run had different markup from the other suites, and Nested (all) read only the text.
+- This run did not record which copy of the specification it parsed, or its individual timings.
 <!-- /benchmarks:python -->
 
 ## Links

@@ -93,7 +93,9 @@ XPath, its own query language; `HtmlAgilityPack + Fizzler` with CSS selectors.
 | HtmlAgilityPack | 1.62 s (25.5×) | 325 ms (16.1×) | 132 ms (25.5×) | 96.9 ms (1,710×) |
 | HtmlAgilityPack + Fizzler | 1.68 s (26.4×) | 263 ms (13.0×) | 135 ms (26.2×) | 97.2 ms (1,717×) |
 
-Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-31; raw data and run details in [`benches/results/csharp`](https://github.com/zacharyvmm/scah/tree/main/benches/results/csharp).
+Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-31 on Intel(R) Core(TM) i7-1065G7 CPU @ 1.30GHz, .NET 10.0.14; data and run details in [`benches/results/csharp`](https://github.com/zacharyvmm/scah/tree/main/benches/results/csharp).
+
+- This run did not record which copy of the specification it parsed, or its individual timings.
 <!-- /benchmarks:csharp -->
 
 ## Development

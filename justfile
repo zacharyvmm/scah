@@ -88,7 +88,7 @@ bench-preflight:
     if ! version=$("$java" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p') || (( ${version:-0} < 22 )); then
         echo "bench-java needs JDK 22 or newer on JAVA_HOME or PATH" >&2; missing=1
     fi
-    [ -f benches/bench_data/html.spec.whatwg.org.html ] || { echo "missing WHATWG spec; run: just download-html-spec-bench" >&2; missing=1; }
+    python3 benches/report/report.py check-input || missing=1
     exit $missing
 
 # Rebuild the bindings in release mode first so they measure the current checkout
@@ -111,7 +111,7 @@ bench-java:
     cd crates/bindings/scah-java && ./mvnw -B -q install -DskipTests -DskipITs
     cd crates/bindings/scah-java/benchmark && ../mvnw -B -q package
     cd crates/bindings/scah-java/benchmark && "${JAVA_HOME:+$JAVA_HOME/bin/}java" --enable-native-access=ALL-UNNAMED \
-        -Dscah.library.dir="$PWD/../../../../target/release" -jar target/benchmarks.jar -rf json -rff target/jmh.json
+        -Dscah.library.dir="$PWD/../../../../target/release" -jar target/benchmarks.jar -foe true -rf json -rff target/jmh.json
     python3 benches/report/report.py import-jmh crates/bindings/scah-java/benchmark/target/jmh.json --size 10000
 
 bench-csharp:
@@ -133,9 +133,11 @@ layout-compare base="origin/main" seeds="4":
 # List where PGO places the parser's functions (needs the llvm-tools component)
 pgo-sections:
     ./benches/layout/pgo-sections.sh
+# The specification changes daily, so this fetches an archived copy and checks its hash
 download-html-spec-bench:
     mkdir -p benches/bench_data
-    curl -L "https://html.spec.whatwg.org/" -o benches/bench_data/html.spec.whatwg.org.html
+    curl -L --fail --compressed "$(python3 benches/report/report.py input-url)" -o benches/bench_data/html.spec.whatwg.org.html
+    python3 benches/report/report.py check-input
 
 bump new_version:
     just bump-rust "{{new_version}}"
