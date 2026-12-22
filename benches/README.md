@@ -53,8 +53,8 @@ sample, mitata drops its two fastest and two slowest, and BenchmarkDotNet drops
 upper outliers. The standard deviation describes one run. It says nothing about
 a rerun on another day: the Java flat scenario has moved between 6.1 and 7.0 ms
 on one laptop. Criterion and pytest-benchmark run every library in one process;
-the others give each its own. Suites run on different machines, so compare
-libraries within a table, not times between tables.
+the others give each its own. Compare libraries within a table, not times
+between tables: each suite has its own tool.
 
 ## Running
 
@@ -153,8 +153,10 @@ verdict from `pgo-sections.sh` with where the hints are.
 
 ## Result format
 
-`results/<suite>/<scenario>.json`, where `suite` is `rust`, `python`, `node`,
-`java`, or `csharp`:
+`results/<suite>/<scenario>.json` holds the runs behind the README tables, all
+from one headline machine per suite. Reruns of the same commit on other
+machines use the same layout under `results/other-machines/<machine>/`. In
+both, `suite` is `rust`, `python`, `node`, `java`, or `csharp`:
 
 ```json
 {

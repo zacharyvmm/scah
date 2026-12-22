@@ -260,6 +260,29 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             report.render_table("python")
 
+    def write_nested_results_on(self, machine, scah, other, commit=COMMIT):
+        rows = [report.measured_row(n, 100, m, [m, m]) for n, m in (("Scah", scah), ("Other", other))]
+        origin = {**environment(), "cpu": machine or "Headline CPU", "commit": commit}
+        results_dir = report.RESULTS_DIR / report.OTHER_MACHINES / machine if machine else report.RESULTS_DIR
+        with mock.patch.object(report, "RESULTS_DIR", results_dir):
+            report.write_results("python", origin, {"nested-all": rows})
+
+    def test_machines_are_shown_side_by_side(self):
+        one_scenario = {**SUITES["python"], "scenarios": ["nested-all"]}
+        report.COMPARISON["suites"] = {"python": one_scenario}
+        self.write_nested_results_on(None, 2.0, 3.0)
+        self.write_nested_results_on("laptop", 4.0, 2.0)
+        rendered = report.render_readme("<!-- machines:python -->\nstale\n<!-- /machines:python -->\n")
+
+        self.assertIn("| **Scah** | 2.00 ms / 4.00 ms |", rendered)
+        self.assertIn("| Other | 1.50× / 0.50×‡ |", rendered)
+        self.assertIn("Machines, in order: Headline CPU / laptop. ‡", rendered)
+        self.assertEqual(report.render_readme(rendered), rendered)
+
+        self.write_nested_results_on("laptop", 4.0, 2.0, commit="1" * 40)
+        with self.assertRaises(SystemExit):
+            report.render_machines("python")
+
     def test_wide_spread_is_marked(self):
         rows = [
             report.measured_row("Scah", 100, 2.0, [2.0, 2.0]),

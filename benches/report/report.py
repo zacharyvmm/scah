@@ -5,6 +5,10 @@ README and the project website read the same data:
 
     benches/results/<suite>/<scenario>.json
 
+These are the headline machine's runs. Reruns of the same commit on other machines are in
+benches/results/other-machines/<machine>/<suite>/<scenario>.json; `<!-- machines:SUITE -->`
+blocks show all machines side by side.
+
 benches/comparison.json fixes what each suite compares. Importing and rendering both
 reject results that miss a library, hold an invalid timing, or used another input.
 
@@ -38,6 +42,7 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESULTS_DIR = REPO_ROOT / "benches" / "results"
+OTHER_MACHINES = "other-machines"
 COMPARISON = json.loads((REPO_ROOT / "benches" / "comparison.json").read_text())
 WHATWG_INPUT = COMPARISON["whatwg_input"]
 SUITES = ("rust", "python", "node", "java", "csharp")
@@ -98,7 +103,7 @@ SCENARIO_BY_CRITERION_GROUP = {
 CRITERION_LIBRARIES = {"scah", "lol_html", "tl", "lexbor", "scraper", "lxml"}
 
 MARKER = re.compile(
-    r"(<!-- benchmarks:(?P<suite>[a-z]+) -->\n).*?(<!-- /benchmarks:(?P=suite) -->)",
+    r"(<!-- (?P<table>benchmarks|machines):(?P<suite>[a-z]+) -->\n).*?(<!-- /(?P=table):(?P=suite) -->)",
     re.DOTALL,
 )
 
@@ -168,8 +173,8 @@ def capture_environment(runtime: str | None) -> dict:
     }
 
 
-def result_path(suite: str, scenario: str) -> Path:
-    return RESULTS_DIR / suite / f"{scenario}.json"
+def result_path(suite: str, scenario: str, results_dir: Path | None = None) -> Path:
+    return (results_dir or RESULTS_DIR) / suite / f"{scenario}.json"
 
 
 def write_results(suite: str, environment: dict, by_scenario: dict[str, list[ResultRow]]) -> list[Path]:
@@ -291,10 +296,10 @@ def _smallest_size_then_fastest(row: ResultRow) -> tuple[int, float]:
     return (size, row.mean)
 
 
-def load_results(suite: str) -> dict[str, dict]:
+def load_results(suite: str, results_dir: Path | None = None) -> dict[str, dict]:
     loaded = {}
     for scenario in COMPARISON["suites"][suite]["scenarios"]:
-        path = result_path(suite, scenario)
+        path = result_path(suite, scenario, results_dir)
         if not path.exists():
             raise SystemExit(f"missing {path}")
         loaded[scenario] = json.loads(path.read_text())
@@ -564,9 +569,54 @@ def render_table(suite: str) -> str:
     return f"{table}\n\n{notes}\n{limits and limits + chr(10)}"
 
 
+def results_by_machine(suite: str) -> list[dict[str, dict]]:
+    """The suite's results on the headline machine, then on each other one that ran it."""
+    others = sorted((RESULTS_DIR / OTHER_MACHINES).glob(f"*/{suite}"))
+    return [load_results(suite), *(load_results(suite, path.parent) for path in others)]
+
+
+def machine_cell(library: str, columns: list[Column], baseline: str | None) -> str:
+    """One library's scenario on every machine: scah's times, or multiples of them."""
+    if all(library not in column.means for column in columns):
+        return "—"
+    if library == baseline:
+        return " / ".join(format_duration(column.means[library]) for column in columns)
+    ratios = [column.means[library] / column.means[baseline] for column in columns]
+    changes_order = min(ratios) < 1 < max(ratios)
+    return " / ".join(format_ratio(ratio) for ratio in ratios) + ("‡" if changes_order else "")
+
+
+def render_machines(suite: str) -> str:
+    """The README table's multipliers on every machine, to show which ones depend on it."""
+    machines = results_by_machine(suite)
+    commits = {document["environment"]["commit"] for machine in machines for document in machine.values()}
+    if len(commits) != 1:
+        raise SystemExit(f"{suite} results come from different commits: {sorted(commits)}")
+
+    scenarios = COMPARISON["suites"][suite]["scenarios"]
+    by_scenario = [[headline_column(name, machine[name]) for machine in machines] for name in scenarios]
+    fastest_first = libraries_fastest_first([columns[0] for columns in by_scenario])
+    baseline = find_baseline(fastest_first)
+
+    rows = [["Library"] + [SCENARIOS[name].label for name in scenarios], [":---"] + ["---:"] * len(scenarios)]
+    for library in baseline_first(fastest_first, baseline):
+        name = f"**{library}**" if library == baseline else library
+        rows.append([name] + [machine_cell(library, columns, baseline) for columns in by_scenario])
+    table = "\n".join("| " + " | ".join(row) + " |" for row in rows)
+
+    order = " / ".join(machine[scenarios[0]]["environment"]["cpu"] for machine in machines)
+    notes = [f"Machines, in order: {order}."]
+    if "‡" in table:
+        notes.append("‡ Faster than scah on one machine and slower on another.")
+    return f"{table}\n\n{' '.join(notes)}\n"
+
+
+TABLES = {"benchmarks": render_table, "machines": render_machines}
+
+
 def render_readme(text: str) -> str:
     return MARKER.sub(
-        lambda m: f"{m.group(1)}{render_table(m.group('suite'))}{m.group(3)}", text
+        lambda m: f"{m.group(1)}{TABLES[m.group('table')](m.group('suite'))}{m.group(4)}", text
     )
 
 
@@ -612,7 +662,7 @@ def main(argv: list[str] | None = None) -> int:
     dotnet.add_argument("input", type=Path)
     dotnet.add_argument("--size", type=int, help="input element count for synthetic scenarios")
 
-    readme = commands.add_parser("readme", help="regenerate <!-- benchmarks:SUITE --> blocks")
+    readme = commands.add_parser("readme", help="regenerate <!-- benchmarks:SUITE --> and <!-- machines:SUITE --> blocks")
     readme.add_argument("files", type=Path, nargs="+")
     readme.add_argument("--check", action="store_true", help="fail if any file is out of date")
 
