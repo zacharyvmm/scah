@@ -33,13 +33,12 @@ internal static class Inputs
     }
 
     /// <summary>
-    /// The WHATWG HTML specification that <c>just download-html-spec-bench</c> saves. Set
-    /// <c>SCAH_BENCH_SPEC</c> to read it from elsewhere.
+    /// The WHATWG HTML specification that <c>just download-html-spec-bench</c> saves. Always this
+    /// file, because report.py records its hash with the results.
     /// </summary>
     public static string Spec()
     {
-        var path = Environment.GetEnvironmentVariable("SCAH_BENCH_SPEC")
-            ?? Path.Combine(RepositoryRoot(), "benches", "bench_data", "html.spec.whatwg.org.html");
+        var path = Path.Combine(RepositoryRoot(), "benches", "bench_data", "html.spec.whatwg.org.html");
         if (!File.Exists(path))
         {
             throw new FileNotFoundException($"missing {path}; run: just download-html-spec-bench", path);

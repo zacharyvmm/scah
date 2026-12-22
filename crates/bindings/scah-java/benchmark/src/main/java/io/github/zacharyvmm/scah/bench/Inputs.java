@@ -37,12 +37,11 @@ final class Inputs {
     }
 
     /**
-     * The WHATWG HTML specification that {@code just download-html-spec-bench} saves. Set
-     * {@code -Dscah.bench.spec=<file>} to read it from elsewhere.
+     * The WHATWG HTML specification that {@code just download-html-spec-bench} saves. Always this
+     * file, because report.py records its hash with the results.
      */
     static String spec() {
-        Path path = Paths.get(System.getProperty(
-                "scah.bench.spec", "../../../../benches/bench_data/html.spec.whatwg.org.html"));
+        Path path = Paths.get("../../../../benches/bench_data/html.spec.whatwg.org.html");
         try {
             return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
         } catch (IOException e) {
