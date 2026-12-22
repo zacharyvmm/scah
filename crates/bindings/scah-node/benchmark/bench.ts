@@ -1,43 +1,55 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 
 import * as cheerio from 'cheerio'
 import { Window as HappyWindow } from 'happy-dom'
 import { JSDOM } from 'jsdom'
 import { parseHTML as linkedomParse } from 'linkedom'
-import { bench, group, run } from 'mitata'
+import { bench, do_not_optimize, group, run } from 'mitata'
 import { parse as nhpParse } from 'node-html-parser'
 
 import { Query, parse } from '../index.js'
 
+type ScenarioName = 'simple-all' | 'simple-first' | 'whatwg-all-links' | 'nested-all'
+
 type CliOptions = {
   jsonOutput?: string
   scenario?: ScenarioName
+  library?: string
+  checkOnly: boolean
 }
 
-type ScenarioName = 'simple-all' | 'simple-first' | 'whatwg-all-links' | 'nested-all'
-
-type BenchmarkCase = {
-  all: (html: string, query: string) => unknown[]
-  first: (html: string, query: string) => unknown | null | undefined
+type Snapshot = {
+  innerHtml: string | null
+  text: string | null
 }
 
-type ElementSnapshot = {
-  innerHtml?: string | null
-  text?: string | null
+type LinkSnapshot = Snapshot & { href: string | null | undefined }
+
+type ProductSnapshot = Snapshot & {
+  title: Snapshot
+  rating: Snapshot
+  description: Snapshot
 }
 
-type NestedProductSnapshot = ElementSnapshot & {
-  title: ElementSnapshot | null
-  rating: ElementSnapshot | null
-  description: ElementSnapshot | null
+/**
+ * One way per library to parse a document and read what it selects: the `href`, inner HTML, and text of links,
+ * and the inner HTML and text of product cards and their fields.
+ */
+type Scraper = {
+  all: (html: string, tag: string) => LinkSnapshot[]
+  first: (html: string, tag: string) => LinkSnapshot
+  nested: (html: string) => ProductSnapshot[]
 }
 
 type MitataRun = {
   name: string
+  error?: unknown
   stats?: {
     avg: number
-    samples?: number[]
+    samples: number[]
   }
 }
 
@@ -47,104 +59,155 @@ type MitataBenchmark = {
 }
 
 const QUERY = 'a'
+const ELEMENTS = 10_000
 const BENCHMARK_NAME = 'node-parse-query'
 const DEFAULT_JSON_OUTPUT = './benchmark/results/synthetic.json'
 const SPEC_HTML_FILE = resolve('../../../benches/bench_data/html.spec.whatwg.org.html')
-const SIMPLE_HTML = generateHtml(10_000)
-const PRODUCT_HTML = generateProductCatalogHtml(10_000)
+/** Links in the pinned specification; `matches` in benches/comparison.json. */
+const SPEC_LINKS = 66_853
+const SAVE = { innerHtml: true, text: true }
 
-const CASES: Record<string, BenchmarkCase> = {
-  scah: {
-    all: (html, query) => {
-      const compiledQuery = Query.all(query, { innerHtml: true, text: true }).build()
-      const store = parse(html, [compiledQuery])
-      return store.get(query) ?? []
-    },
-    first: (html, query) => {
-      const compiledQuery = Query.first(query, { innerHtml: true, text: true }).build()
-      const store = parse(html, [compiledQuery])
-      return store.get(query)?.[0] ?? null
-    },
-  },
-  cheerio: {
-    all: (html, query) => {
-      const $ = cheerio.load(html)
-      return $(query)
-        .toArray()
-        .map((element) => ({
-          innerHtml: $(element).html(),
-          text: $(element).text(),
-        }))
-    },
-    first: (html, query) => {
-      const $ = cheerio.load(html)
-      const element = $(query).first()
-      if (element.length === 0) {
-        return null
-      }
-      return {
-        innerHtml: element.html(),
-        text: element.text(),
-      }
-    },
-  },
-  jsdom: {
-    all: (html, query) => {
-      const dom = new JSDOM(html)
-      return Array.from(dom.window.document.querySelectorAll(query))
-    },
-    first: (html, query) => {
-      const dom = new JSDOM(html)
-      return dom.window.document.querySelector(query)
-    },
-  },
-  'node-html-parser': {
-    all: (html, query) => {
-      const root = nhpParse(html)
-      return root.querySelectorAll(query)
-    },
-    first: (html, query) => {
-      const root = nhpParse(html)
-      return root.querySelector(query)
-    },
-  },
-  linkedom: {
-    all: (html, query) => {
-      const { document } = linkedomParse(html)
-      return Array.from(document.querySelectorAll(query))
-    },
-    first: (html, query) => {
-      const { document } = linkedomParse(html)
-      return document.querySelector(query)
-    },
-  },
-  'happy-dom': {
-    all: (html, query) => {
-      const window = new HappyWindow()
-      window.document.write(html)
-      const elements = Array.from(window.document.getElementsByTagName(query))
-      const snapshot = elements.map((element) => ({
-        innerHtml: element.innerHTML,
-        text: element.textContent,
+type DomElement = {
+  innerHTML: string
+  textContent: string | null
+  getAttribute: (name: string) => string | null | undefined
+  querySelector: (selector: string) => unknown
+}
+
+type DomRoot = {
+  querySelector: (selector: string) => unknown
+  querySelectorAll: (selector: string) => Iterable<unknown>
+}
+
+function readDom(node: unknown): Snapshot {
+  const element = node as DomElement
+  return { innerHtml: element.innerHTML, text: element.textContent }
+}
+
+function readDomLink(node: unknown): LinkSnapshot {
+  return { href: (node as DomElement).getAttribute('href'), ...readDom(node) }
+}
+
+/** Libraries whose documents answer `querySelector` like a browser's. */
+function domScraper(parseDocument: (html: string) => unknown): Scraper {
+  const open = (html: string) => parseDocument(html) as DomRoot
+  return {
+    all: (html, tag) => Array.from(open(html).querySelectorAll(tag), readDomLink),
+    first: (html, tag) => readDomLink(open(html).querySelector(tag)),
+    nested: (html) =>
+      Array.from(open(html).querySelectorAll('.product'), (product) => ({
+        ...readDom(product),
+        title: readDom((product as DomElement).querySelector('h1')),
+        rating: readDom((product as DomElement).querySelector('.rating')),
+        description: readDom((product as DomElement).querySelector('.description')),
+      })),
+  }
+}
+
+type ScahElement = ReturnType<ReturnType<typeof parse>['get']>[number]
+
+function readScah(element: ScahElement): Snapshot {
+  return { innerHtml: element.innerHtml, text: element.text }
+}
+
+function readScahLink(element: ScahElement): LinkSnapshot {
+  return { href: element.getAttribute('href'), ...readScah(element) }
+}
+
+const scahScraper: Scraper = {
+  all: (html, tag) =>
+    parse(html, [Query.all(tag, SAVE).build()])
+      .get(tag)
+      .map(readScahLink),
+  first: (html, tag) => readScahLink(parse(html, [Query.first(tag, SAVE).build()]).get(tag)[0]),
+  nested: (html) => {
+    const query = Query.all('.product', SAVE)
+      .then((product) => [
+        product.first('> h1', SAVE),
+        product.first('> .rating', SAVE),
+        product.first('> .description', SAVE),
+      ])
+      .build()
+    return parse(html, [query])
+      .get('.product')
+      .map((product) => ({
+        ...readScah(product),
+        title: readScah(product.get('> h1')[0]),
+        rating: readScah(product.get('> .rating')[0]),
+        description: readScah(product.get('> .description')[0]),
       }))
-      window.close()
-      return snapshot
-    },
-    first: (html, query) => {
-      const window = new HappyWindow()
-      window.document.write(html)
-      const element = window.document.getElementsByTagName(query).item(0)
-      const snapshot = element
-        ? {
-            innerHtml: element.innerHTML,
-            text: element.textContent,
-          }
-        : null
-      window.close()
-      return snapshot
-    },
   },
 }
+
+function readCheerio(element: cheerio.Cheerio<any>): Snapshot {
+  return { innerHtml: element.html(), text: element.text() }
+}
+
+function readCheerioLink(element: cheerio.Cheerio<any>): LinkSnapshot {
+  return { href: element.attr('href'), ...readCheerio(element) }
+}
+
+const cheerioScraper: Scraper = {
+  all: (html, tag) => {
+    const $ = cheerio.load(html)
+    return $(tag)
+      .toArray()
+      .map((element) => readCheerioLink($(element)))
+  },
+  first: (html, tag) => readCheerioLink(cheerio.load(html)(tag).first()),
+  nested: (html) => {
+    const $ = cheerio.load(html)
+    return $('.product')
+      .toArray()
+      .map((product) => {
+        const node = $(product)
+        return {
+          ...readCheerio(node),
+          title: readCheerio(node.children('h1').first()),
+          rating: readCheerio(node.children('.rating').first()),
+          description: readCheerio(node.children('.description').first()),
+        }
+      })
+  },
+}
+
+/** Keep happy-dom from fetching the stylesheets and scripts a page links to; jsdom doesn't by default. */
+const HAPPY_DOM_OFFLINE = {
+  settings: {
+    disableCSSFileLoading: true,
+    disableJavaScriptFileLoading: true,
+    handleDisabledFileLoadingAsSuccess: true,
+  },
+}
+
+/** happy-dom needs its window closed, and finds elements by tag name here: its `querySelectorAll` throws on Bun. */
+function withHappyDom<T>(html: string, read: (document: HappyWindow['document']) => T): T {
+  const window = new HappyWindow(HAPPY_DOM_OFFLINE)
+  try {
+    window.document.write(html)
+    return read(window.document)
+  } finally {
+    window.close()
+  }
+}
+
+const happyDomScraper: Omit<Scraper, 'nested'> = {
+  all: (html, tag) =>
+    withHappyDom(html, (document) => Array.from(document.getElementsByTagName(tag), (element) => readDomLink(element))),
+  first: (html, tag) => withHappyDom(html, (document) => readDomLink(document.getElementsByTagName(tag).item(0))),
+}
+
+const SCRAPERS: Record<string, Omit<Scraper, 'nested'> & Partial<Scraper>> = {
+  scah: scahScraper,
+  cheerio: cheerioScraper,
+  jsdom: domScraper((html) => new JSDOM(html).window.document),
+  'node-html-parser': domScraper((html) => nhpParse(html)),
+  linkedom: domScraper((html) => linkedomParse(html).document),
+  'happy-dom': happyDomScraper,
+}
+
+/** Left out of the WHATWG scenario; benches/comparison.json gives the reasons. */
+const WHATWG_OMITTED = new Set(['node-html-parser', 'jsdom', 'happy-dom'])
 
 function generateHtml(count: number): string {
   let html = "<html><body><div id='content'>"
@@ -170,7 +233,7 @@ function generateProductCatalogHtml(count: number): string {
 }
 
 function parseCliArgs(argv: string[]): CliOptions {
-  const options: CliOptions = {}
+  const options: CliOptions = { checkOnly: false }
 
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]
@@ -192,303 +255,203 @@ function parseCliArgs(argv: string[]): CliOptions {
         index++
       }
     }
+
+    // Measure one library in this process.
+    if (arg === '--library') {
+      options.library = argv[++index]
+    }
+
+    // Run every library once and check what it finds, without measuring.
+    if (arg === '--check') {
+      options.checkOnly = true
+    }
   }
 
   return options
 }
 
-function mean(values: number[]): number {
-  return values.reduce((total, value) => total + value, 0) / values.length
+type PytestBenchmark = {
+  group: string
+  name: string
+  fullname: string
+  stats: { mean: number; rounds: number; data: number[] }
 }
 
-function standardDeviation(values: number[]): number {
-  if (values.length < 2) {
-    return 0
-  }
-
-  const average = mean(values)
-  const variance = values.reduce((total, value) => total + (value - average) ** 2, 0) / values.length
-  return Math.sqrt(variance)
+/** The shape pytest-benchmark writes, in seconds, which benches/report/report.py imports. */
+function toPytestBenchmarks(benchmarks: MitataBenchmark[]): PytestBenchmark[] {
+  return benchmarks.flatMap((benchmark) =>
+    benchmark.runs.map((run) => {
+      if (run.error || !run.stats) {
+        throw new Error(`${run.name} failed in ${benchmark.alias}`, { cause: run.error })
+      }
+      return {
+        group: benchmark.alias,
+        name: run.name,
+        fullname: `${benchmark.alias}::${run.name}`,
+        stats: {
+          mean: run.stats.avg / 1_000_000_000,
+          rounds: run.stats.samples.length,
+          data: run.stats.samples.map((nanoseconds) => nanoseconds / 1_000_000_000),
+        },
+      }
+    }),
+  )
 }
 
-function toPytestBenchmarkJson(benchmarks: MitataBenchmark[]) {
-  return {
-    machine_info: {
-      runtime: 'bun',
-    },
-    bench_name: BENCHMARK_NAME,
-    benchmarks: benchmarks.flatMap((benchmark) =>
-      benchmark.runs.map((run) => {
-        const samples = run.stats?.samples ?? []
-        const meanNanoseconds = run.stats?.avg ?? 0
-        const stddevNanoseconds = standardDeviation(samples)
-
-        return {
-          group: benchmark.alias,
-          name: run.name,
-          fullname: `${benchmark.alias}::${run.name}`,
-          stats: {
-            mean: meanNanoseconds / 1_000_000_000,
-            stddev: stddevNanoseconds / 1_000_000_000,
-            rounds: samples.length,
-          },
-        }
-      }),
-    ),
-  }
-}
-
-function writeJsonOutput(outputPath: string, benchmarks: MitataBenchmark[]) {
+function writeJsonOutput(outputPath: string, benchmarks: PytestBenchmark[]) {
   const absolutePath = resolve(outputPath)
+  const output = { machine_info: { runtime: 'bun' }, bench_name: BENCHMARK_NAME, benchmarks }
   mkdirSync(dirname(absolutePath), { recursive: true })
-  writeFileSync(absolutePath, JSON.stringify(toPytestBenchmarkJson(benchmarks), null, 2))
+  writeFileSync(absolutePath, JSON.stringify(output, null, 2))
   console.log(`Benchmark JSON saved to ${absolutePath}`)
-  return absolutePath
 }
 
-function consumeElements(elements: unknown[]) {
-  for (const element of elements) {
-    void readElement(element)
+function expectEqual(what: string, found: unknown, expected: unknown) {
+  if (found !== expected) {
+    throw new Error(`${what}: found ${found}, expected ${expected}`)
   }
 }
 
-function readElement(element: unknown) {
-  if (element && typeof element === 'object') {
-    if ('innerHtml' in element) {
-      void element.innerHtml
-    }
-    if ('text' in element) {
-      void element.text
-    }
-    if ('textContent' in element) {
-      void element.textContent
-    }
-    if ('innerHTML' in element) {
-      void element.innerHTML
-    }
-  }
+/** Fail before measuring if a library finds or reads something other than what was asked for. */
+function checkSnapshot(what: string, snapshot: Snapshot, innerHtml: string, text: string) {
+  expectEqual(`${what} inner HTML`, snapshot.innerHtml, innerHtml)
+  // scah separates blocks and collapses whitespace like a browser's `innerText`; the others return `textContent`.
+  const withoutWhitespace = (value: string | null) => value?.replace(/\s+/g, '')
+  expectEqual(`${what} text`, withoutWhitespace(snapshot.text), withoutWhitespace(text))
 }
 
-function snapshotElement(element: unknown): ElementSnapshot | null {
-  if (!element || typeof element !== 'object') {
-    return null
-  }
-
-  if ('innerHtml' in element || 'text' in element || 'textContent' in element) {
-    return {
-      innerHtml:
-        'innerHtml' in element && typeof element.innerHtml !== 'undefined'
-          ? (element.innerHtml as string | null)
-          : null,
-      text:
-        'text' in element && typeof element.text !== 'undefined'
-          ? (element.text as string | null)
-          : 'textContent' in element && typeof element.textContent !== 'undefined'
-            ? (element.textContent as string | null)
-            : null,
-    }
-  }
-
-  if ('innerHTML' in element || 'textContent' in element) {
-    return {
-      innerHtml:
-        'innerHTML' in element && typeof element.innerHTML !== 'undefined'
-          ? (element.innerHTML as string | null)
-          : null,
-      text:
-        'textContent' in element && typeof element.textContent !== 'undefined'
-          ? (element.textContent as string | null)
-          : null,
-    }
-  }
-
-  return null
+type Scenario = {
+  title: string
+  libraries: string[]
+  /** Check what the library finds, then return the function to time. */
+  prepare: (library: string) => () => unknown
 }
 
-function consumeNestedProducts(products: NestedProductSnapshot[]) {
-  for (const product of products) {
-    readElement(product)
-    readElement(product.title)
-    readElement(product.rating)
-    readElement(product.description)
-  }
+function simpleAll(library: string) {
+  const { all } = SCRAPERS[library]
+  const html = generateHtml(ELEMENTS)
+  const links = all(html, QUERY)
+  const last = ELEMENTS - 1
+  expectEqual(`${library} simple-all`, links.length, ELEMENTS)
+  expectEqual(`${library} simple-all href`, links[last].href, `/post/${last}`)
+  checkSnapshot(`${library} simple-all`, links[last], `<b>Post</b> &lt;${last}&gt;`, `Post <${last}>`)
+  return () => all(html, QUERY)
 }
 
-function snapshotNestedProducts<T>(
-  products: Iterable<T>,
-  selectChild: (product: T, selector: string) => unknown | null | undefined,
-) {
-  const snapshots: NestedProductSnapshot[] = []
-
-  for (const product of products) {
-    const productSnapshot = snapshotElement(product)
-    snapshots.push({
-      innerHtml: productSnapshot?.innerHtml ?? null,
-      text: productSnapshot?.text ?? null,
-      title: snapshotElement(selectChild(product, 'h1')),
-      rating: snapshotElement(selectChild(product, '.rating')),
-      description: snapshotElement(selectChild(product, '.description')),
-    })
-  }
-
-  return snapshots
+function simpleFirst(library: string) {
+  const { first } = SCRAPERS[library]
+  const html = generateHtml(ELEMENTS)
+  const link = first(html, QUERY)
+  expectEqual(`${library} simple-first href`, link.href, '/post/0')
+  checkSnapshot(`${library} simple-first`, link, '<b>Post</b> &lt;0&gt;', 'Post <0>')
+  return () => first(html, QUERY)
 }
 
-function registerSimpleAllBenchmarks() {
-  group('Simple Selection', () => {
-    for (const [name, benchmarkCase] of Object.entries(CASES)) {
-      bench(name, () => {
-        consumeElements(benchmarkCase.all(SIMPLE_HTML, QUERY))
-      })
-    }
-  })
+function whatwgAllLinks(library: string) {
+  const { all } = SCRAPERS[library]
+  const html = readFileSync(SPEC_HTML_FILE, 'utf8')
+  expectEqual(`${library} whatwg-all-links`, all(html, QUERY).length, SPEC_LINKS)
+  return () => all(html, QUERY)
 }
 
-function registerSimpleFirstBenchmarks() {
-  group('Simple First Selection', () => {
-    for (const [name, benchmarkCase] of Object.entries(CASES)) {
-      bench(name, () => {
-        const element = benchmarkCase.first(SIMPLE_HTML, QUERY)
-        if (element) {
-          readElement(element)
-        }
-      })
-    }
-  })
+function nestedAll(library: string) {
+  const nested = SCRAPERS[library].nested!
+  const html = generateProductCatalogHtml(ELEMENTS)
+  const products = nested(html)
+  expectEqual(`${library} nested-all`, products.length, ELEMENTS)
+  const last = products[ELEMENTS - 1]
+  const title = `Product #${ELEMENTS}`
+  checkSnapshot(
+    `${library} nested-all product`,
+    last,
+    `<h1>${title}</h1><span class="rating">5/5</span><p class="description">Description</p>`,
+    `${title}5/5Description`,
+  )
+  checkSnapshot(`${library} nested-all title`, last.title, title, title)
+  checkSnapshot(`${library} nested-all rating`, last.rating, '5/5', '5/5')
+  checkSnapshot(`${library} nested-all description`, last.description, 'Description', 'Description')
+  return () => nested(html)
 }
 
-function registerWhatwgBenchmarks() {
-  if (!existsSync(SPEC_HTML_FILE)) {
-    console.warn(`Skipping WHATWG benchmark: missing ${SPEC_HTML_FILE}`)
+const LIBRARIES = Object.keys(SCRAPERS)
+
+const SCENARIOS: Record<ScenarioName, Scenario> = {
+  'simple-all': { title: 'Simple Selection', libraries: LIBRARIES, prepare: simpleAll },
+  'simple-first': { title: 'Simple First Selection', libraries: LIBRARIES, prepare: simpleFirst },
+  'whatwg-all-links': {
+    title: 'WHATWG All Links',
+    libraries: LIBRARIES.filter((library) => !WHATWG_OMITTED.has(library)),
+    prepare: whatwgAllLinks,
+  },
+  'nested-all': {
+    title: 'Synthetic Nested Query',
+    libraries: LIBRARIES.filter((library) => SCRAPERS[library].nested),
+    prepare: nestedAll,
+  },
+}
+
+/** Check and time one library, or only check it. */
+async function runLibrary(name: ScenarioName, library: string) {
+  const { title, prepare } = SCENARIOS[name]
+  const scrape = prepare(library)
+  if (options.checkOnly) {
+    console.log(`checked ${name}: ${library}`)
     return
   }
+  group(title, () => {
+    bench(library, () => do_not_optimize(scrape()))
+  })
+  const result = await run(options.jsonOutput ? { format: 'quiet' } : {})
+  if (options.jsonOutput) {
+    writeJsonOutput(options.jsonOutput, toPytestBenchmarks(result.benchmarks as MitataBenchmark[]))
+  }
+}
 
-  const specHtml = readFileSync(SPEC_HTML_FILE, 'utf8')
-  group('WHATWG All Links', () => {
-    for (const [name, benchmarkCase] of Object.entries(CASES)) {
-      if (name === 'jsdom' || name === 'happy-dom') {
-        continue
+/** Give each library its own process, so that one's garbage and heap size don't slow the next. */
+function runEachLibrary(scenarios: ScenarioName[]) {
+  const directory = mkdtempSync(join(tmpdir(), 'scah-bench-'))
+  const partialOutput = join(directory, 'library.json')
+  const benchmarks: PytestBenchmark[] = []
+  try {
+    for (const name of scenarios) {
+      for (const library of SCENARIOS[name].libraries) {
+        const args = [process.argv[1], '--scenario', name, '--library', library]
+        if (options.checkOnly) {
+          args.push('--check')
+        } else if (options.jsonOutput) {
+          args.push('--json', partialOutput)
+        }
+        const { status } = spawnSync(process.execPath, args, { stdio: 'inherit' })
+        if (status !== 0) {
+          throw new Error(`${library} failed in ${name}`)
+        }
+        if (options.jsonOutput && !options.checkOnly) {
+          benchmarks.push(...JSON.parse(readFileSync(partialOutput, 'utf8')).benchmarks)
+        }
       }
-      bench(name, () => {
-        consumeElements(benchmarkCase.all(specHtml, QUERY))
-      })
     }
-  })
-}
-
-function registerNestedBenchmarks() {
-  group('Synthetic Nested Query', () => {
-    bench('scah', () => {
-      const compiledQuery = Query.all('.product', { innerHtml: true, text: true })
-        .then((product) => [
-          product.first('> h1', { innerHtml: true, text: true }),
-          product.first('> .rating', { innerHtml: true, text: true }),
-          product.first('> .description', { innerHtml: true, text: true }),
-        ])
-        .build()
-      const store = parse(PRODUCT_HTML, [compiledQuery])
-      const products = store.get('.product') ?? []
-      const snapshots = products.map((product) => ({
-        innerHtml: product.innerHtml,
-        text: product.text,
-        title: snapshotElement(product.get('> h1')[0]),
-        rating: snapshotElement(product.get('> .rating')[0]),
-        description: snapshotElement(product.get('> .description')[0]),
-      }))
-      consumeNestedProducts(snapshots)
-    })
-
-    bench('cheerio', () => {
-      const $ = cheerio.load(PRODUCT_HTML)
-      const snapshots = $('.product')
-        .toArray()
-        .map((product) => {
-          const node = $(product)
-          return {
-            innerHtml: node.html(),
-            text: node.text(),
-            title: {
-              innerHtml: node.children('h1').first().html(),
-              text: node.children('h1').first().text(),
-            },
-            rating: {
-              innerHtml: node.children('.rating').first().html(),
-              text: node.children('.rating').first().text(),
-            },
-            description: {
-              innerHtml: node.children('.description').first().html(),
-              text: node.children('.description').first().text(),
-            },
-          }
-        })
-      consumeNestedProducts(snapshots)
-    })
-
-    bench('jsdom', () => {
-      const dom = new JSDOM(PRODUCT_HTML)
-      const products = Array.from(dom.window.document.querySelectorAll('.product'))
-      const snapshots = snapshotNestedProducts(products, (product, selector) => product.querySelector(selector))
-      consumeNestedProducts(snapshots)
-    })
-
-    bench('node-html-parser', () => {
-      const root = nhpParse(PRODUCT_HTML)
-      const snapshots = snapshotNestedProducts(root.querySelectorAll('.product'), (product, selector) =>
-        product.querySelector(selector),
-      )
-      consumeNestedProducts(snapshots)
-    })
-
-    bench('linkedom', () => {
-      const { document } = linkedomParse(PRODUCT_HTML)
-      const products = Array.from(document.querySelectorAll('.product'))
-      const snapshots = snapshotNestedProducts(products, (product, selector) => product.querySelector(selector))
-      consumeNestedProducts(snapshots)
-    })
-
-    // Happy DOM doesn't work in this bench
-    // bench('happy-dom', () => {
-    //   const window = new HappyWindow()
-    //   window.document.write(PRODUCT_HTML)
-    //   const products = Array.from(window.document.querySelectorAll('.product'))
-    //   const snapshots = snapshotNestedProducts(products, (product, selector) => product.querySelector(selector))
-    //   consumeNestedProducts(snapshots)
-    //   window.close()
-    // })
-  })
-}
-
-function registerBenchmarks(scenario?: ScenarioName) {
-  switch (scenario) {
-    case 'simple-all':
-      registerSimpleAllBenchmarks()
-      return
-    case 'simple-first':
-      registerSimpleFirstBenchmarks()
-      return
-    case 'whatwg-all-links':
-      registerWhatwgBenchmarks()
-      return
-    case 'nested-all':
-      registerNestedBenchmarks()
-      return
-    default:
-      registerSimpleAllBenchmarks()
-      registerSimpleFirstBenchmarks()
-      registerWhatwgBenchmarks()
-      registerNestedBenchmarks()
+  } finally {
+    rmSync(directory, { recursive: true })
+  }
+  if (options.jsonOutput && !options.checkOnly) {
+    writeJsonOutput(options.jsonOutput, benchmarks)
   }
 }
 
 const options = parseCliArgs(process.argv.slice(2))
-registerBenchmarks(options.scenario)
+if (options.scenario && !(options.scenario in SCENARIOS)) {
+  throw new Error(`unknown scenario ${options.scenario}`)
+}
 
-if (!options.jsonOutput) {
-  await run()
+if (options.scenario && options.library) {
+  await runLibrary(options.scenario, options.library)
+} else if (options.scenario) {
+  runEachLibrary([options.scenario])
 } else {
-  const result = await run({
-    format: 'quiet',
-  })
-
-  writeJsonOutput(options.jsonOutput, result.benchmarks as MitataBenchmark[])
+  const scenarios = Object.keys(SCENARIOS) as ScenarioName[]
+  const hasSpec = existsSync(SPEC_HTML_FILE)
+  if (!hasSpec) {
+    console.warn(`Skipping WHATWG benchmark: missing ${SPEC_HTML_FILE}; run: just download-html-spec-bench`)
+  }
+  runEachLibrary(scenarios.filter((name) => hasSpec || name !== 'whatwg-all-links'))
 }

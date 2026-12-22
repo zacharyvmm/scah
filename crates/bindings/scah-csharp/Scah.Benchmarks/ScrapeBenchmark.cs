@@ -34,6 +34,7 @@ public class ScrapeBenchmark
     {
         SetUp();
         specHtml = Inputs.Spec();
+        Expect("whatwg-all-links", scraper.All(specHtml, "a", sink), Inputs.SpecLinks);
     }
 
     private void Expect(string scenario, int found, int expected)

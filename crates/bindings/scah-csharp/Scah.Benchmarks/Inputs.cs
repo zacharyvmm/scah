@@ -7,6 +7,9 @@ internal static class Inputs
 {
     public const int Elements = 10_000;
 
+    /// <summary>Links in the pinned specification; <c>matches</c> in benches/comparison.json.</summary>
+    public const int SpecLinks = 66_853;
+
     /// <summary>A flat list of <c>&lt;div class="article"&gt;&lt;a&gt;</c> pairs.</summary>
     public static string Simple(int count)
     {

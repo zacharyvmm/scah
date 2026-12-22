@@ -10,6 +10,8 @@ import java.nio.file.Paths;
 /** The documents every library parses; the same ones the Node benchmark generates. */
 final class Inputs {
     static final int ELEMENTS = 10_000;
+    /** Links in the pinned specification; `matches` in benches/comparison.json. */
+    static final int SPEC_LINKS = 66_853;
 
     private Inputs() {}
 

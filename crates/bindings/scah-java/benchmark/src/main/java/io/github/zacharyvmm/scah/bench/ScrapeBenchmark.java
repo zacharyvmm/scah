@@ -17,6 +17,7 @@ import org.openjdk.jmh.infra.Blackhole;
 /**
  * Parse a document and read what a query selects, for each library. The method names map to
  * the scenarios in {@code benches/results}: {@code simpleAll} is {@code simple-all}, and so on.
+ * {@link SpecBenchmark} holds the WHATWG scenario.
  *
  * <p>JMH runs every library in its own JVM, so {@code scah (JNI)} can pick its backend before
  * scah loads.
@@ -44,32 +45,32 @@ public class ScrapeBenchmark {
 
     private Scraper scraper;
 
-    @State(Scope.Benchmark)
-    public static class Spec {
-        String html;
-
-        @Setup
-        public void load() {
-            html = Inputs.spec();
-        }
-    }
-
     @Setup
     public void setUp() {
+        scraper = checkedScraper(library);
+    }
+
+    /** The named scraper, once it has found every element of the synthetic documents. */
+    static Scraper checkedScraper(String library) {
         if (library.equals("scah (JNI)")) {
             System.setProperty("scah.backend", "jni");
         }
-        scraper = Scraper.named(library);
+        Scraper scraper = Scraper.named(library);
         // Fail before measuring if a library finds something other than what was asked for.
-        Blackhole bh = new Blackhole(
-                "Today's password is swordfish. I understand instantiating Blackholes directly is dangerous.");
-        expect("simple-all", scraper.all(SIMPLE_HTML, "a", bh), Inputs.ELEMENTS);
-        expect("simple-first", scraper.first(SIMPLE_HTML, "a", bh), 1);
-        expect("nested-all", scraper.nested(PRODUCT_HTML, bh), Inputs.ELEMENTS);
+        Blackhole bh = blackhole();
+        expect(library, "simple-all", scraper.all(SIMPLE_HTML, "a", bh), Inputs.ELEMENTS);
+        expect(library, "simple-first", scraper.first(SIMPLE_HTML, "a", bh), 1);
+        expect(library, "nested-all", scraper.nested(PRODUCT_HTML, bh), Inputs.ELEMENTS);
         bh.evaporate("Yes, I am Stephen Hawking, and know a thing or two about black holes.");
+        return scraper;
     }
 
-    private void expect(String scenario, int found, int expected) {
+    static Blackhole blackhole() {
+        return new Blackhole(
+                "Today's password is swordfish. I understand instantiating Blackholes directly is dangerous.");
+    }
+
+    static void expect(String library, String scenario, int found, int expected) {
         if (found != expected) {
             throw new IllegalStateException(
                     library + " found " + found + " elements in " + scenario + ", expected " + expected);
@@ -89,10 +90,5 @@ public class ScrapeBenchmark {
     @Benchmark
     public int nestedAll(Blackhole bh) {
         return scraper.nested(PRODUCT_HTML, bh);
-    }
-
-    @Benchmark
-    public int whatwgAllLinks(Spec spec, Blackhole bh) {
-        return scraper.all(spec.html, "a", bh);
     }
 }

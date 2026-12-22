@@ -136,14 +136,21 @@ JavaScript HTML libraries.
 <!-- benchmarks:node -->
 | Library | WHATWG spec | Nested (all) | Flat (all) | Flat (first) |
 | :--- | ---: | ---: | ---: | ---: |
-| **scah** | **50.0 ms** | **24.4 ms** | **5.28 ms** | **63.5 µs** |
-| linkedom | 407 ms (8.14×) | 44.8 ms (1.83×) | 37.0 ms (7.00×) | 88.1 ms (1,388×) |
-| cheerio | 659 ms (13.2×) | 89.7 ms (3.67×) | 31.9 ms (6.03×) | 27.0 ms (425×) |
-| node-html-parser | 691 ms (13.8×) | 118 ms (4.84×) | 157 ms (29.8×) | 27.7 ms (436×) |
-| jsdom | — | 288 ms (11.8×) | 337 ms (63.8×) | 311 ms (4,901×) |
-| happy-dom | — | — | 132 ms (24.9×) | 115 ms (1,811×) |
+| **scah** | **50.0 ms** | **24.4 ms** | **5.28 ms†** | **63.5 µs†** |
+| linkedom | 407 ms (8.14×)† | 44.8 ms (1.83×)† | 37.0 ms (7.00×) | 88.1 ms (1,388×)† |
+| cheerio | 659 ms (13.2×)† | 89.7 ms (3.67×) | 31.9 ms (6.03×)† | 27.0 ms (425×)† |
+| node-html-parser | — | 118 ms (4.84×)† | 157 ms (29.8×) | 27.7 ms (436×) |
+| jsdom | — | 288 ms (11.8×) | 337 ms (63.8×)† | 311 ms (4,901×)† |
+| happy-dom | — | — | 132 ms (24.9×)† | 115 ms (1,811×)† |
 
-Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-29; raw data and run details in [`benches/results/node`](https://github.com/zacharyvmm/scah/tree/main/benches/results/node).
+Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. † Standard deviation above 10% of the mean within the run. Measured 2026-10-29 on Apple M5, bun 1.3.14; data and run details in [`benches/results/node`](https://github.com/zacharyvmm/scah/tree/main/benches/results/node).
+
+- No WHATWG spec time for jsdom: repeated parses use more than 9 GB of memory.
+- No WHATWG spec time for happy-dom: each window keeps about 2 GB until a teardown of about 30 seconds.
+- No WHATWG spec time for node-html-parser: finds only 63,605 of the 66,853 links.
+- No Nested (all) time for happy-dom: its querySelectorAll throws on Bun.
+- In this run linkedom, node-html-parser, and jsdom did not read the inner HTML in Nested (all); scah and cheerio did.
+- This run did not record which copy of the specification it parsed, or its individual timings.
 <!-- /benchmarks:node -->
 
 ## Links

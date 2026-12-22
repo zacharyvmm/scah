@@ -74,6 +74,7 @@ jobs:
       - name: Verify benchmark report tables
         run: |
           python3 -m unittest benches/report/test_report.py
+          python3 -m unittest benches/gates/bindings/test_compare.py
           python3 benches/report/report.py readme --check \
             README.md \
             crates/bindings/scah-python/README.md \
@@ -124,7 +125,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if git diff --quiet "$BASE_SHA" HEAD -- . ':(exclude)*.md' ':(exclude)docs/**' \
-            ':(exclude)benches/results/**' ':(exclude)benches/report/**'; then
+            ':(exclude)benches/results/**' ':(exclude)benches/report/**' \
+            ':(exclude)benches/comparison.json'; then
             echo "Only documentation or benchmark results changed; skipping performance gates."
             echo "relevant=false" >> "$GITHUB_OUTPUT"
           else
@@ -494,6 +496,40 @@ jobs:
       - name: Check C# benchmarks
         working-directory: crates/bindings/scah-csharp/Scah.Benchmarks
         run: dotnet run -c Release -- --job dry --filter '*SimpleAll*' '*SimpleFirst*' '*NestedAll*'
+
+  # Run every compared library once: each harness fails if one finds something other
+  # than what the scenario asks for. The WHATWG scenario needs a download, so it is left out.
+  comparison-harnesses:
+    name: Comparison Harness (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [rust, python, node]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check Rust benchmarks
+        if: matrix.suite == 'rust'
+        run: |
+          for bench in speed_bench_simple_all speed_bench_simple_first speed_bench_nested_queries; do
+            cargo bench -p scah-benches --bench "$bench" -- --test
+          done
+      - uses: astral-sh/setup-uv@v7
+        if: matrix.suite == 'python'
+      - name: Check Python benchmarks
+        if: matrix.suite == 'python'
+        working-directory: crates/bindings/scah-python
+        run: uv run --locked --extra bench pytest benches --benchmark-disable
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.suite == 'node'
+      - name: Check Node benchmarks
+        if: matrix.suite == 'node'
+        working-directory: crates/bindings/scah-node
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bun benchmark/bench.ts --check
 
   java-package:
     name: Java Package

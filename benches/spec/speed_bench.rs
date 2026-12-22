@@ -3,27 +3,10 @@
 mod support;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use lexbor_css::HtmlDocument;
-use lol_html::{HtmlRewriter, Settings, element};
-use lxml::HtmlDocument as LxmlDocument;
 use scah::{Program, Query, Save, parse, parse_compiled};
-use scraper::{Html, Selector};
 use std::hint::black_box;
-use support::COMPARISON_SAVE;
-use tl::ParserOptions;
-
-const QUERY: &str = "a";
-const SPEC_HTML_FILE: &str = "html.spec.whatwg.org.html";
-
-fn consume_scah_results(store: &scah::Store<'_, '_>) {
-    if let Some(elements) = store.get(QUERY) {
-        for element in elements {
-            black_box(&element.attributes());
-            black_box(&element.inner_html());
-            black_box(&element.text());
-        }
-    }
-}
+use support::links::{self, QUERY, consume_scah_results};
+use support::{COMPARISON_SAVE, SPEC_HTML_FILE, SPEC_LINKS, bench_library};
 
 fn bench_spec_links(c: &mut Criterion) {
     let mut group = c.benchmark_group("whatwg_html_spec_all_links");
@@ -79,15 +62,9 @@ fn bench_spec_links(c: &mut Criterion) {
         })
     });
 
-    group.bench_function("scah", |b| {
-        b.iter(|| {
-            let queries = &[Query::all(QUERY, COMPARISON_SAVE)
-                .expect("spec selector should parse")
-                .build()];
-            let store = parse(&content, queries).unwrap();
-            consume_scah_results(&store);
-        })
-    });
+    for (library, scrape) in links::LIBRARIES {
+        bench_library(&mut group, library, None, &content, SPEC_LINKS, scrape);
+    }
 
     let compiled_queries = [Query::all(QUERY, COMPARISON_SAVE)
         .expect("spec selector should parse")
@@ -97,76 +74,6 @@ fn bench_spec_links(c: &mut Criterion) {
         b.iter(|| {
             let store = parse_compiled(&content, &program).unwrap();
             consume_scah_results(&store);
-        })
-    });
-
-    group.bench_function("tl", |b| {
-        b.iter(|| {
-            let dom = tl::parse(&content, ParserOptions::default()).unwrap();
-            let parser = dom.parser();
-            let query = dom.query_selector(QUERY).unwrap();
-
-            for node_handle in query {
-                if let Some(node) = node_handle.get(parser) {
-                    let attributes = node.as_tag().unwrap().attributes();
-                    black_box(attributes.get("href"));
-                    black_box(node.inner_html(parser));
-                    black_box(node.inner_text(parser));
-                }
-            }
-        })
-    });
-
-    group.bench_function("scraper", |b| {
-        b.iter(|| {
-            let document = Html::parse_document(&content);
-            let selector = Selector::parse(QUERY).unwrap();
-
-            for element in document.select(&selector) {
-                black_box(element.attr("href"));
-                black_box(element.inner_html());
-                black_box(element.text().collect::<Vec<&str>>());
-            }
-        })
-    });
-
-    group.bench_function("lexbor", |b| {
-        b.iter(|| {
-            let doc = HtmlDocument::parse(content.as_str()).expect("Failed to parse HTML");
-            let nodes = doc.select(QUERY);
-
-            for node in nodes.iter() {
-                black_box(node.text_content());
-                black_box(node.inner_html());
-                black_box(node.attributes());
-            }
-        })
-    });
-
-    group.bench_function("lxml", |b| {
-        b.iter(|| {
-            let doc = LxmlDocument::new(&content).expect("Failed to parse HTML");
-            let nodes = doc.select(QUERY);
-
-            for node in nodes.iter() {
-                black_box(node.get_attribute("href"));
-                black_box(node.inner_html());
-                black_box(node.text_content());
-            }
-        })
-    });
-
-    group.bench_function("lol_html", |b| {
-        b.iter(|| {
-            let mut rewriter = HtmlRewriter::new(
-                Settings::new().append_element_content_handler(element!(QUERY, |el| {
-                    black_box(el.get_attribute("href"));
-                    Ok(())
-                })),
-                |_: &[u8]| {},
-            );
-            rewriter.write(content.as_bytes()).unwrap();
-            rewriter.end().unwrap();
         })
     });
 

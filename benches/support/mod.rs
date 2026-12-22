@@ -1,9 +1,17 @@
+use criterion::measurement::WallTime;
+use criterion::{BenchmarkGroup, BenchmarkId};
 use lol_html::errors::RewritingError;
 use scah::{Query, Save};
 use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
+
+pub mod links;
+
+/// The pinned WHATWG specification and its link count; see `benches/comparison.json`.
+pub const SPEC_HTML_FILE: &str = "html.spec.whatwg.org.html";
+pub const SPEC_LINKS: usize = 66_853;
 
 pub const SPEED_BENCH_SIZES: [usize; 3] = [100, 1_000, 10_000];
 pub const MEMORY_BENCH_SIZE: usize = 1_000;
@@ -113,6 +121,24 @@ pub fn stopped_parsing(write_result: Result<(), RewritingError>) -> bool {
         }
         Err(err) => panic!("Unexpected rewriting error: {}", err),
     }
+}
+
+/// Time one library, after checking that the timed code finds what the scenario asks for.
+pub fn bench_library(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    library: &str,
+    size: Option<usize>,
+    html: &str,
+    expected: usize,
+    scrape: impl Fn(&str) -> usize,
+) {
+    let found = scrape(html);
+    assert_eq!(found, expected, "{library} found the wrong elements");
+    let id = match size {
+        Some(size) => BenchmarkId::new(library, size),
+        None => BenchmarkId::from_parameter(library),
+    };
+    group.bench_function(id, |b| b.iter(|| scrape(html)));
 }
 
 pub fn bench_data_path(filename: &str) -> PathBuf {

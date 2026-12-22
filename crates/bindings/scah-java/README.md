@@ -115,10 +115,13 @@ goes to encoding the whole `String` as UTF-8 before parsing.
 | jsoup | 252 ms (3.54×) | 55.6 ms (2.18×) | 22.0 ms (3.26×) | 16.5 ms (216×) |
 | jsoup (StreamParser) | 308 ms (4.34×) | 58.2 ms (2.28×) | 28.7 ms (4.25×) | 5.24 µs (0.07×) |
 | Jericho | 383 ms (5.40×) | 75.6 ms (2.96×) | 22.7 ms (3.37×) | 2.91 µs (0.04×) |
-| HtmlCleaner | 1.36 s (19.1×) | 225 ms (8.80×) | 98.3 ms (14.6×) | 66.2 ms (870×) |
 | Jodd Jerry | 1.63 s (22.9×) | 70.2 ms (2.75×) | 45.8 ms (6.78×) | 44.9 ms (590×) |
+| HtmlCleaner | — | 225 ms (8.80×) | 98.3 ms (14.6×) | 66.2 ms (870×) |
 
-Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-31; raw data and run details in [`benches/results/java`](https://github.com/zacharyvmm/scah/tree/main/benches/results/java).
+Mean time per parse and query; lower is better. Multipliers are relative to scah. Synthetic inputs use 10,000 elements. Measured 2026-10-31 on Intel(R) Core(TM) i7-1065G7 CPU @ 1.30GHz, Java 25.0.5 (OpenJDK 64-Bit Server VM); data and run details in [`benches/results/java`](https://github.com/zacharyvmm/scah/tree/main/benches/results/java).
+
+- No WHATWG spec time for HtmlCleaner: finds only 4,033 of the 66,853 links.
+- This run did not record which copy of the specification it parsed, or its individual timings.
 <!-- /benchmarks:java -->
 
 ## Development

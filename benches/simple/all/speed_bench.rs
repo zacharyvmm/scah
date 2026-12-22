@@ -3,26 +3,10 @@
 mod support;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use lexbor_css::HtmlDocument;
-use lol_html::{HtmlRewriter, Settings, element};
-use lxml::HtmlDocument as LxmlDocument;
 use scah::{Program, Query, Save, parse, parse_compiled};
-use scraper::{Html, Selector};
 use std::hint::black_box;
-use support::{COMPARISON_SAVE, SPEED_BENCH_SIZES, generate_article_list_html};
-use tl::ParserOptions;
-
-const QUERY: &str = "a";
-
-fn consume_scah_results(store: &scah::Store<'_, '_>) {
-    if let Some(elements) = store.get(QUERY) {
-        for element in elements {
-            black_box(&element.attributes());
-            black_box(&element.inner_html());
-            black_box(&element.text());
-        }
-    }
-}
+use support::links::{self, QUERY, consume_scah_results};
+use support::{COMPARISON_SAVE, SPEED_BENCH_SIZES, bench_library, generate_article_list_html};
 
 fn bench_comparison(c: &mut Criterion) {
     let mut group = c.benchmark_group("simple_all_selection_comparison");
@@ -100,15 +84,9 @@ fn bench_comparison(c: &mut Criterion) {
             },
         );
 
-        group.bench_with_input(BenchmarkId::new("scah", size), &content, |b, html| {
-            b.iter(|| {
-                let queries = &[Query::all(QUERY, COMPARISON_SAVE)
-                    .expect("simple bench selector should parse")
-                    .build()];
-                let store = parse(html, queries).unwrap();
-                consume_scah_results(&store);
-            })
-        });
+        for (library, scrape) in links::LIBRARIES {
+            bench_library(&mut group, library, Some(size), &content, size, scrape);
+        }
 
         let compiled_queries = [Query::all(QUERY, COMPARISON_SAVE)
             .expect("simple bench selector should parse")
@@ -124,76 +102,6 @@ fn bench_comparison(c: &mut Criterion) {
                 })
             },
         );
-
-        group.bench_with_input(BenchmarkId::new("tl", size), &content, |b, html| {
-            b.iter(|| {
-                let dom = tl::parse(html, ParserOptions::default()).unwrap();
-                let parser = dom.parser();
-                let query = dom.query_selector(QUERY).unwrap();
-
-                for node_handle in query {
-                    if let Some(node) = node_handle.get(parser) {
-                        let attributes = node.as_tag().unwrap().attributes();
-                        black_box(attributes.get("href"));
-                        black_box(node.inner_html(parser));
-                        black_box(node.inner_text(parser));
-                    }
-                }
-            })
-        });
-
-        group.bench_with_input(BenchmarkId::new("scraper", size), &content, |b, html| {
-            b.iter(|| {
-                let document = Html::parse_document(html);
-                let selector = Selector::parse(QUERY).unwrap();
-
-                for element in document.select(&selector) {
-                    black_box(element.attr("href"));
-                    black_box(element.inner_html());
-                    black_box(element.text().collect::<Vec<&str>>());
-                }
-            })
-        });
-
-        group.bench_with_input(BenchmarkId::new("lexbor", size), &content, |b, html| {
-            b.iter(|| {
-                let doc = HtmlDocument::parse(html.as_str()).expect("Failed to parse HTML");
-                let nodes = doc.select(QUERY);
-
-                for node in nodes.iter() {
-                    black_box(node.text_content());
-                    black_box(node.inner_html());
-                    black_box(node.attributes());
-                }
-            })
-        });
-
-        group.bench_with_input(BenchmarkId::new("lxml", size), &content, |b, html| {
-            b.iter(|| {
-                let doc = LxmlDocument::new(html).expect("Failed to parse HTML");
-                let nodes = doc.select(QUERY);
-
-                for node in nodes.iter() {
-                    black_box(node.get_attribute("href"));
-                    black_box(node.inner_html());
-                    black_box(node.text_content());
-                }
-            })
-        });
-
-        group.bench_with_input(BenchmarkId::new("lol_html", size), &content, |b, html| {
-            b.iter(|| {
-                let mut rewriter = HtmlRewriter::new(
-                    Settings::new().append_element_content_handler(element!(QUERY, |el| {
-                        black_box(el.get_attribute("href"));
-                        Ok(())
-                    })),
-                    |_: &[u8]| {},
-                );
-                rewriter.write(html.as_bytes()).unwrap();
-                rewriter.end().unwrap();
-            })
-        });
     }
     group.finish();
 }

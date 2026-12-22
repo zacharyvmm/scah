@@ -1,0 +1,110 @@
+{
+  "whatwg_input": {
+    "path": "benches/bench_data/html.spec.whatwg.org.html",
+    "url": "https://web.archive.org/web/20260713160031id_/https://html.spec.whatwg.org/",
+    "revision": "255188e5a85208fd825650b8e5f9dc17505abc53",
+    "sha256": "84969fa6335b606ac94e6f7db56b06ef2519911557a8e07c8fc26f2af291c891",
+    "matches": 66853
+  },
+  "synthetic_size": 10000,
+  "suites": {
+    "rust": {
+      "scenarios": ["whatwg-all-links", "nested-all", "nested-first", "simple-all", "simple-first"],
+      "libraries": ["scah", "lol_html", "tl", "lexbor", "scraper", "lxml"],
+      "omitted": {},
+      "notes": ["lol_html has no inner-HTML accessor, so it reads attributes and text only."]
+    },
+    "python": {
+      "scenarios": ["whatwg-all-links", "nested-all", "simple-all", "simple-first"],
+      "libraries": ["Scah", "Selectolax (Lexbor)", "Selectolax (Modest)", "lxml", "Parsel", "BS4 (lxml)", "Gazpacho"],
+      "omitted": {
+        "Gazpacho": { "nested-all": "finds elements by tag name only" }
+      },
+      "notes": ["Selectolax (Modest) and Gazpacho have no inner-HTML accessor, so they read outer HTML."]
+    },
+    "node": {
+      "scenarios": ["whatwg-all-links", "nested-all", "simple-all", "simple-first"],
+      "libraries": ["scah", "cheerio", "linkedom", "node-html-parser", "jsdom", "happy-dom"],
+      "omitted": {
+        "node-html-parser": { "whatwg-all-links": "finds only 63,605 of the 66,853 links" },
+        "jsdom": { "whatwg-all-links": "repeated parses use more than 9 GB of memory" },
+        "happy-dom": {
+          "whatwg-all-links": "each window keeps about 2 GB until a teardown of about 30 seconds",
+          "nested-all": "its querySelectorAll throws on Bun"
+        }
+      },
+      "notes": []
+    },
+    "java": {
+      "scenarios": ["whatwg-all-links", "nested-all", "simple-all", "simple-first"],
+      "libraries": ["scah", "scah (JNI)", "jsoup", "jsoup (StreamParser)", "Jericho", "HtmlCleaner", "Jodd Jerry"],
+      "omitted": {
+        "HtmlCleaner": { "whatwg-all-links": "finds only 4,033 of the 66,853 links" }
+      },
+      "notes": []
+    },
+    "csharp": {
+      "scenarios": ["whatwg-all-links", "nested-all", "simple-all", "simple-first"],
+      "libraries": ["scah", "AngleSharp", "HtmlAgilityPack", "HtmlAgilityPack + Fizzler"],
+      "omitted": {},
+      "notes": []
+    }
+  },
+  "earlier_runs": {
+    "bb36054582f4fe72c8ec3851e33a52501d38bf59": {
+      "rust": {
+        "libraries": ["scah", "lol_html", "tl", "lexbor", "scraper", "lxml"],
+        "notes": [
+          "In this run lol_html read only the `href` of each link, and only the attribute and child text of each product; the other libraries also read the text and inner HTML.",
+          "This run did not record which copy of the specification it parsed, or its individual timings."
+        ]
+      },
+      "python": {
+        "libraries": ["Scah", "Selectolax", "lxml", "Parsel", "BS4 (lxml)", "Gazpacho"],
+        "omitted": {
+          "Gazpacho": { "nested-all": "finds elements by tag name only" }
+        },
+        "notes": [
+          "Selectolax ran on its older Modest backend; its documentation prefers Lexbor, which is faster.",
+          "In this run lxml recompiled its selectors for every product in Nested (all), and Gazpacho collected every match in Flat (first).",
+          "The Python inputs in this run had different markup from the other suites, and Nested (all) read only the text.",
+          "This run did not record which copy of the specification it parsed, or its individual timings."
+        ]
+      },
+      "node": {
+        "libraries": ["scah", "cheerio", "linkedom", "node-html-parser", "jsdom", "happy-dom"],
+        "omitted": {
+          "jsdom": { "whatwg-all-links": "repeated parses use more than 9 GB of memory" },
+          "happy-dom": {
+            "whatwg-all-links": "each window keeps about 2 GB until a teardown of about 30 seconds",
+            "nested-all": "its querySelectorAll throws on Bun"
+          }
+        },
+        "withheld": {
+          "node-html-parser": { "whatwg-all-links": "finds only 63,605 of the 66,853 links" }
+        },
+        "notes": [
+          "In this run linkedom, node-html-parser, and jsdom did not read the inner HTML in Nested (all); scah and cheerio did.",
+          "This run did not record which copy of the specification it parsed, or its individual timings."
+        ]
+      }
+    },
+    "4c8310970f894c165f4bb24372fa6e6b6b5d5cb8": {
+      "java": {
+        "libraries": ["scah", "scah (JNI)", "jsoup", "jsoup (StreamParser)", "Jericho", "HtmlCleaner", "Jodd Jerry"],
+        "withheld": {
+          "HtmlCleaner": { "whatwg-all-links": "finds only 4,033 of the 66,853 links" }
+        },
+        "notes": [
+          "This run did not record which copy of the specification it parsed, or its individual timings."
+        ]
+      },
+      "csharp": {
+        "libraries": ["scah", "AngleSharp", "HtmlAgilityPack", "HtmlAgilityPack + Fizzler"],
+        "notes": [
+          "This run did not record which copy of the specification it parsed, or its individual timings."
+        ]
+      }
+    }
+  }
+}
