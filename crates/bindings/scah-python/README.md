@@ -195,6 +195,32 @@ loading it into memory:
 )
 ```
 
+### Sample Common Crawl
+
+[common_crawl.py](https://github.com/zacharyvmm/scah/blob/main/crates/bindings/scah-python/examples/common_crawl.py)
+streams a Common Crawl WARC archive with `warcio`, decodes each page with
+`w3lib`, and runs `scah.polars.parse` on batches of 16 HTML pages by default.
+It prints the total counts and the first ten links. Each row contains the
+source URL, link text, and `href`. Relative links stay relative.
+
+Run the default 25-page sample from `crates/bindings/scah-python`.
+
+```bash
+uv run --extra polars --with warcio,w3lib examples/common_crawl.py
+```
+
+To process the entire WARC file, use `--all`. With `--output`, PyArrow writes
+each batch of links to the same Parquet file as it finishes.
+
+```bash
+uv run --extra polars --with warcio,w3lib,pyarrow examples/common_crawl.py \
+    --all --batch-size 64 --output links.parquet
+```
+
+Use `--limit 1000` in place of `--all` to stop after 1,000 HTML pages.
+Lower `--batch-size` to reduce memory use for large pages. Add
+`--warc path/to/file.warc.gz` to read a local archive.
+
 ## Selectors and text
 
 scah supports the CSS selectors that can be decided in one forward pass:
