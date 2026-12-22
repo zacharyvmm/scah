@@ -198,12 +198,31 @@ loading it into memory:
 ### Sample Common Crawl
 
 [common_crawl.py](https://github.com/zacharyvmm/scah/blob/main/crates/bindings/scah-python/examples/common_crawl.py)
-streams a Common Crawl WARC archive with `warcio`, decodes each page with
-`w3lib`, and runs `scah.polars.parse` on batches of 16 HTML pages by default.
-It prints the total counts and the first ten links. Each row contains the
-source URL, link text, and `href`. Relative links stay relative.
+streams a Common Crawl archive into Polars DataFrames with two columns,
+`url` and `html`. Build the link expression once and reuse it on each batch
+of pages.
 
-Run the default 25-page sample from `crates/bindings/scah-python`.
+```python
+query = scah.Query.all("a[href]", scah.Save.only_text()).build()
+matches = scah.polars.parse(pl.col("html"), query, attributes=["href"])
+
+for pages in batches:
+    links = (
+        pages.select("url", links=matches)
+        .explode("links")
+        .drop_nulls("links")
+        .unnest("links")
+        .select("url", "text", "href")
+    )
+```
+
+`select` keeps the source URL alongside each page's list of matches.
+`explode` repeats the URL for each link, and `drop_nulls` skips pages with
+no matches. `unnest` exposes the link text and `href` as columns. Relative
+links stay relative.
+
+Run the example from `crates/bindings/scah-python` to see the total counts
+and the first ten links. It samples 25 HTML pages in batches of 16 by default.
 
 ```bash
 uv run --extra polars --with warcio,w3lib examples/common_crawl.py

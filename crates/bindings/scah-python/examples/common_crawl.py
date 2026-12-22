@@ -36,9 +36,6 @@ PREVIEW_SIZE = 10
 
 def main() -> None:
     args = parse_args()
-    query = scah.Query.all("a[href]", scah.Save.only_text()).build()
-    matches = scah.polars.parse("html", query, attributes=["href"]).alias("links")
-
     page_count = 0
     link_count = 0
     preview = pl.DataFrame(schema=LINK_SCHEMA)
@@ -46,8 +43,20 @@ def main() -> None:
     source = args.warc.open("rb") if args.warc else urlopen(WARC_URL, timeout=30)
     with source as stream, parquet_writer(args.output) as writer:
         rows = islice(html_pages(stream), args.limit)
-        for pages in page_batches(rows, batch_size=args.batch_size):
-            links = extract_links(pages, matches)
+        batches = page_batches(rows, batch_size=args.batch_size)
+
+        query = scah.Query.all("a[href]", scah.Save.only_text()).build()
+        matches = scah.polars.parse(pl.col("html"), query, attributes=["href"])
+
+        for pages in batches:
+            links = (
+                pages.select("url", links=matches)
+                .explode("links")
+                .drop_nulls("links")
+                .unnest("links")
+                .select("url", "text", "href")
+            )
+
             page_count += pages.height
             link_count += links.height
 
@@ -96,12 +105,6 @@ def page_batches(
             return
         yield pages
         del pages
-
-
-def extract_links(pages: pl.DataFrame, matches: pl.Expr) -> pl.DataFrame:
-    links_by_page = pages.select("url", matches)
-    links = links_by_page.explode("links").drop_nulls("links")
-    return links.unnest("links").select("url", "text", "href")
 
 
 def parquet_writer(output: Path | None) -> AbstractContextManager[ParquetWriter | None]:
