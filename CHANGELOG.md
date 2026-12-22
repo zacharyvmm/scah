@@ -6,6 +6,8 @@ Rust crates and the Python, npm, .NET, and Java packages together.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 Python and JavaScript code keeps working, except that a query without matches
 now gives an empty list instead of `None`/`null` or an error (see the last
 breaking change). Rust code that reads results needs the changes in
@@ -411,7 +413,8 @@ default. `parse` grows the requested text buffers only after a query matches.
 
 See the [GitHub releases](https://github.com/zacharyvmm/scah/releases).
 
-[Unreleased]: https://github.com/zacharyvmm/scah/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/zacharyvmm/scah/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/zacharyvmm/scah/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/zacharyvmm/scah/compare/v0.0.21...v0.1.0
 [#25]: https://github.com/zacharyvmm/scah/pull/25
 [#34]: https://github.com/zacharyvmm/scah/pull/34

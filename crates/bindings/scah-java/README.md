@@ -13,7 +13,7 @@ jsoup.
 <dependency>
   <groupId>io.github.zacharyvmm</groupId>
   <artifactId>scah</artifactId>
-  <version>0.2.0-dev</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 

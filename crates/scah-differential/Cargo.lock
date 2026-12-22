@@ -40,11 +40,11 @@ dependencies = [
 
 [[package]]
 name = "scah"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "scah-html",
- "scah-macros 0.2.0-dev",
- "scah-query-ir 0.2.0-dev",
+ "scah-macros 0.2.0",
+ "scah-query-ir 0.2.0",
  "scah-store",
  "smallvec",
 ]
@@ -54,12 +54,12 @@ name = "scah-differential"
 version = "0.0.0"
 dependencies = [
  "scah 0.1.0",
- "scah 0.2.0-dev",
+ "scah 0.2.0",
 ]
 
 [[package]]
 name = "scah-html"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "memchr",
  "simdlex",
@@ -79,11 +79,11 @@ dependencies = [
 
 [[package]]
 name = "scah-macros"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "scah-query-ir 0.2.0-dev",
+ "scah-query-ir 0.2.0",
  "syn 3.0.9",
 ]
 
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "scah-query-ir"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "scah-html",
  "smallvec",
@@ -113,7 +113,7 @@ checksum = "32b092b587ee15027ab003aec183b5a3891d3cd39876e1571f42f4ce77fcb01e"
 
 [[package]]
 name = "scah-store"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "scah-html",
 ]

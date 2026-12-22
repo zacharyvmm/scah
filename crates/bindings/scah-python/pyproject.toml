@@ -9,7 +9,7 @@ module-name = "scah._scah"
 
 [project]
 name = "scah"
-version = "0.1.0"
+version = "0.2.0"
 description = "CSS selectors meet streaming HTML parsing: extract exactly what you select without building a full DOM."
 readme = "README.md"
 requires-python = ">=3.10"

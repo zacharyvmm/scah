@@ -61,7 +61,7 @@ for link in store.get("a[href]"):
 
 ```toml
 [dependencies]
-scah = "0.1.0"
+scah = "0.2.0"
 ```
 
 Prebuilt Python wheels and npm binaries cover Linux with glibc (x86-64, ARM64), macOS

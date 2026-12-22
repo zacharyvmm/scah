@@ -11,7 +11,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
     <PackageId>Scah</PackageId>
-    <Version>0.2.0-dev</Version>
+    <Version>0.2.0</Version>
     <Authors>Zachary McSween Manickchand</Authors>
     <Description>CSS selectors meet streaming HTML parsing. Extract exactly what you select, without building a DOM.</Description>
     <PackageTags>html;parser;css;selector;scraping</PackageTags>

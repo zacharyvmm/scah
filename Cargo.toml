@@ -20,8 +20,7 @@ default-members = ["crates/scah"]
 resolver = "3"
 
 [workspace.package]
-# Unreleased breaking changes; `just bump` sets the release version.
-version = "0.2.0-dev"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -30,11 +29,11 @@ repository = "https://github.com/zacharyvmm/scah"
 homepage = "https://github.com/zacharyvmm/scah"
 
 [workspace.dependencies]
-scah = { version = "0.2.0-dev", path = "crates/scah" }
-scah-html = { version = "0.2.0-dev", path = "crates/scah-html" }
-scah-store = { version = "0.2.0-dev", path = "crates/scah-store" }
-scah-query-ir = { version = "0.2.0-dev", path = "crates/scah-query-ir" }
-scah-macros = { version = "0.2.0-dev", path = "crates/scah-macros" }
+scah = { version = "0.2.0", path = "crates/scah" }
+scah-html = { version = "0.2.0", path = "crates/scah-html" }
+scah-store = { version = "0.2.0", path = "crates/scah-store" }
+scah-query-ir = { version = "0.2.0", path = "crates/scah-query-ir" }
+scah-macros = { version = "0.2.0", path = "crates/scah-macros" }
 
 [profile.release]
 opt-level = 3

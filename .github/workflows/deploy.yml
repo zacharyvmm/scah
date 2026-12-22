@@ -21,10 +21,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # The first version is uploaded manually before trusted publishing is available.
+      - name: Check for scah-html on crates.io
+        id: check
+        working-directory: ${{ runner.temp }}
+        run: |
+          if cargo info --registry crates-io "scah-html@${GITHUB_REF_NAME#v}"; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Authenticate with crates.io
+        if: steps.check.outputs.published != 'true'
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
       - name: Publish scah-html
+        if: steps.check.outputs.published != 'true'
         run: cargo publish --manifest-path crates/scah-html/Cargo.toml
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
@@ -40,10 +50,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # The first version is uploaded manually before trusted publishing is available.
+      - name: Check for scah-store on crates.io
+        id: check
+        working-directory: ${{ runner.temp }}
+        run: |
+          if cargo info --registry crates-io "scah-store@${GITHUB_REF_NAME#v}"; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Authenticate with crates.io
+        if: steps.check.outputs.published != 'true'
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
       - name: Publish scah-store
+        if: steps.check.outputs.published != 'true'
         run: cargo publish --manifest-path crates/scah-store/Cargo.toml
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
